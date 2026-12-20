@@ -1,0 +1,1983 @@
+// ==UserScript==
+// @name         Strawberry Cloud · 草莓云朵 (Firefox Android)
+// @namespace    starry.strawberry.cloud
+// @version      2.16.0
+// @description  Strawberry Cloud - bubble studio, compact interactions and Starberry Space (desktop + Firefox Android)
+// @match        https://chatgpt.com/*
+// @match        https://chat.openai.com/*
+// @run-at       document-idle
+// @noframes
+// @grant        GM_addStyle
+// @grant        GM_getValue
+// @grant        GM_setValue
+// ==/UserScript==
+
+(() => {
+  'use strict';
+
+  // v2.14.0：Firefox Android 适配版。
+  // - 合并并修复手机端头像规则（旧版有 \/ 转义错误 + 左右头像重复 + 类名拼写错误）
+  // - 手机端资料卡改为默认收起的右上角草莓，展开后可滚动，快捷互动不再被隐藏
+  // - GM_* 不可用时自动降级；使用 dvh 避免地址栏伸缩造成面板被遮挡
+  // 存储键保持不变：原有昵称、签名、头像、记忆不会丢失。
+  const KEY = 'strawberry-cloud-v16';
+
+  const isMobile = () => window.matchMedia('(max-width: 900px)').matches;
+
+  const addStyle = css => {
+    try {
+      if (typeof GM_addStyle === 'function') return GM_addStyle(css);
+    } catch (_) { /* fall through */ }
+    const style = document.createElement('style');
+    style.textContent = css;
+    (document.head || document.documentElement).appendChild(style);
+    return style;
+  };
+
+  const DEFAULTS = {
+    name: '星寂',
+    signature: '在星海里捡一点漂亮的东西。',
+    avatar: '',
+    userAvatar: '',
+    memoryRecords: [],
+    interactionsExpanded: false,
+    profileCollapsed: false,
+    mobileInitDone: false,
+    memoryLastView: 'home',
+    gameRecords: [],
+    mediaRecords: [],
+    bubbleSettings: {
+      assistant: { shape: 'soft', fill: '#FCE8F0', border: '#F3D0DE', text: '#462132', shadow: true },
+      user: { shape: 'round', fill: '#F3C5D7', border: '#EBC3D3', text: '#462132', shadow: true }
+    }
+  };
+
+  const getData = async () => {
+    try {
+      return { ...DEFAULTS, ...(await GM_getValue(KEY, {})) };
+    } catch {
+      try {
+        return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || '{}') };
+      } catch {
+        return { ...DEFAULTS };
+      }
+    }
+  };
+
+  const saveData = async data => {
+    try {
+      await GM_setValue(KEY, data);
+    } catch {
+      localStorage.setItem(KEY, JSON.stringify(data));
+    }
+  };
+
+  const svgAvatar = (character, bg) =>
+    'data:image/svg+xml;charset=UTF-8,' +
+    encodeURIComponent(`
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <rect width="100%" height="100%" rx="20" fill="${bg}"/>
+        <text x="50%" y="57%" text-anchor="middle"
+          font-size="38" fill="#684052">${character}</text>
+      </svg>
+    `);
+
+  const defaultAssistantAvatar = svgAvatar('星', '#F3C5D7');
+  const defaultUserAvatar = svgAvatar('寻', '#E8DCEB');
+
+  addStyle(`
+    :root {
+      --sc-page: #FFF7FA;
+      --sc-user: #F3C5D7;
+      --sc-assistant: #FFF0F5;
+      --sc-text: #684356;
+      --sc-dark: #462132;
+      --sc-border: #EBC3D3;
+      --sc-accent: #D98EAD;
+      --sc-radius: 22px;
+      --sc-assistant-avatar: none;
+      --sc-user-avatar: none;
+    }
+
+    html, body { background-color: var(--sc-page) !important; }
+
+    /* 双方基础字体 */
+    .bg-user-message.text-user-message,
+    .relative.TFj9W2Xc .RT35wFHW.otVsrF7c,
+    .relative.TFj9W2Xc .RT35wFHW.otVsrF7c p,
+    .relative.TFj9W2Xc .RT35wFHW.otVsrF7c li {
+      color: var(--sc-dark) !important;
+      font-size: 15px !important;
+      font-weight: 500 !important;
+      line-height: 24px !important;
+    }
+
+    /* 用户气泡 */
+    .bg-user-message.text-user-message {
+      background: var(--sc-user) !important;
+      color: var(--sc-dark) !important;
+      border: 1px solid var(--sc-border) !important;
+      border-radius: var(--sc-radius) !important;
+      padding: 10px 16px !important;
+      /* 气泡跟随文字自然收缩，短消息不再被外层容器撑成窄条 */
+      display: block !important;
+      width: fit-content !important;
+      max-width: min(680px, calc(100vw - 120px)) !important;
+      min-width: 0 !important;
+      box-sizing: border-box !important;
+      white-space: pre-wrap !important;
+      overflow-wrap: break-word !important;
+      word-break: normal !important;
+      box-shadow: 0 3px 10px rgba(150,75,110,.10) !important;
+      margin: 0 !important;
+      position: relative !important;
+    }
+
+    .bg-user-message.text-user-message * {
+      color: inherit !important;
+      font-size: inherit !important;
+      font-weight: inherit !important;
+      line-height: inherit !important;
+    }
+
+    /* 星寂正文容器 */
+    .relative.TFj9W2Xc,
+    .relative.TFj9W2Xc .RT35wFHW.otVsrF7c {
+      background: transparent !important;
+    }
+
+    .relative.TFj9W2Xc .RT35wFHW.otVsrF7c {
+      display: block !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      min-width: 0 !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      color: var(--sc-dark) !important;
+      font-size: 15px !important;
+      font-weight: 500 !important;
+      line-height: 24px !important;
+    }
+
+    /* 星寂每个段落独立气泡 */
+    .relative.TFj9W2Xc .RT35wFHW.otVsrF7c > p {
+      display: table !important;
+      width: fit-content !important;
+      max-width: min(680px, calc(100vw - 120px)) !important;
+      min-width: 0 !important;
+      box-sizing: border-box !important;
+      background:
+        radial-gradient(ellipse at 24% 12%, rgba(255,255,255,.9) 0%, rgba(255,255,255,0) 48%),
+        linear-gradient(145deg, #fff4f7 0%, #fce5ed 100%) !important;
+      color: var(--sc-dark) !important;
+      border: 2px solid rgba(255,255,255,.96) !important;
+      border-radius: 25px 25px 25px 11px !important;
+      padding: 10px 16px !important;
+      margin: 0 0 11px 0 !important;
+      box-shadow:
+        0 3px 9px rgba(218,143,171,.13),
+        0 1px 2px rgba(255,255,255,.9) inset,
+        0 -2px 4px rgba(238,190,208,.12) inset !important;
+      font-size: 15px !important;
+      font-weight: 500 !important;
+      line-height: 24px !important;
+      white-space: normal !important;
+      overflow-wrap: anywhere !important;
+      position: relative !important;
+    }
+
+    .relative.TFj9W2Xc .RT35wFHW.otVsrF7c > p * {
+      font-size: inherit !important;
+      line-height: inherit !important;
+    }
+
+    .relative.TFj9W2Xc .RT35wFHW.otVsrF7c > p::before {
+      content: "✦";
+      position: absolute;
+      top: -9px;
+      left: 13px;
+      color: #e9a9c4;
+      font-size: 13px;
+      line-height: 1;
+      text-shadow: 0 1px 2px rgba(255,255,255,.9);
+      pointer-events: none;
+    }
+
+    .bg-user-message.text-user-message {
+      background:
+        radial-gradient(ellipse at 75% 10%, rgba(255,255,255,.65) 0%, rgba(255,255,255,0) 46%),
+        linear-gradient(145deg, #ffe5ef 0%, #f5bfd5 100%) !important;
+      border: 2px solid rgba(255,255,255,.96) !important;
+      border-radius: 25px 25px 25px 20px !important;
+      box-shadow:
+        0 3px 10px rgba(213,119,158,.17),
+        0 1px 2px rgba(255,255,255,.85) inset,
+        0 -2px 4px rgba(220,145,175,.12) inset !important;
+    }
+
+    .bg-user-message.text-user-message::before {
+      content: "✧";
+      position: absolute;
+      top: -9px;
+      right: 14px;
+      color: #fff8fc;
+      font-size: 15px;
+      line-height: 1;
+      text-shadow: 0 1px 3px rgba(207,116,157,.35);
+      pointer-events: none;
+    }
+
+    .relative.TFj9W2Xc strong,
+    .relative.TFj9W2Xc h1,
+    .relative.TFj9W2Xc h2,
+    .relative.TFj9W2Xc h3 {
+      color: var(--sc-dark) !important;
+      font-weight: 750 !important;
+    }
+
+    .relative.TFj9W2Xc ul,
+    .relative.TFj9W2Xc ol,
+    .relative.TFj9W2Xc li {
+      color: var(--sc-dark) !important;
+      font-size: 15px !important;
+      font-weight: 500 !important;
+      line-height: 24px !important;
+    }
+
+    .relative.TFj9W2Xc ul,
+    .relative.TFj9W2Xc ol {
+      padding-left: 1.6em !important;
+      margin-top: 8px !important;
+      margin-bottom: 14px !important;
+    }
+
+    .relative.TFj9W2Xc li { margin-bottom: 5px !important; }
+
+    .relative.TFj9W2Xc pre {
+      background: #FFF3F7 !important;
+      border: 1px solid var(--sc-border) !important;
+      border-radius: 16px !important;
+      overflow-x: auto !important;
+    }
+
+    .relative.TFj9W2Xc blockquote {
+      border-left: 3px solid var(--sc-accent) !important;
+      background: #FFF5F8 !important;
+      border-radius: 0 12px 12px 0 !important;
+      padding: 10px 15px !important;
+      color: var(--sc-dark) !important;
+    }
+
+    .relative.TFj9W2Xc a {
+      color: #A94D75 !important;
+      text-decoration-color: #D98EAD !important;
+    }
+
+    /* 用户消息：右气泡 + 右头像 */
+    .group\\/user-message.flex:has(> .w-full > .group\\/user-message.flex) {
+      position: relative !important;
+      display: flex !important;
+      flex-direction: row !important;
+      justify-content: flex-end !important;
+      align-items: flex-start !important;
+      width: 100% !important;
+      box-sizing: border-box !important;
+      padding-right: 50px !important;
+      min-height: 50px !important;
+    }
+
+    .group\\/user-message.flex:has(> .w-full > .group\\/user-message.flex) > .w-full {
+      display: flex !important;
+      justify-content: flex-end !important;
+      width: fit-content !important;
+      max-width: calc(100% - 50px) !important;
+      flex: 0 1 auto !important;
+      margin-left: auto !important;
+      min-width: 0 !important;
+    }
+
+    .group\\/user-message.flex:has(> .w-full > .group\\/user-message.flex)
+      > .w-full > .group\\/user-message.flex {
+      display: flex !important;
+      flex-direction: column !important;
+      align-items: flex-end !important;
+      justify-content: flex-start !important;
+      width: fit-content !important;
+      max-width: 100% !important;
+      flex: 0 1 auto !important;
+      margin-left: auto !important;
+      min-width: 0 !important;
+    }
+
+    .group\\/user-message.flex:has(> .w-full > .group\\/user-message.flex)
+      > .w-full > .group\\/user-message.flex > .bg-user-message.text-user-message {
+      align-self: flex-end !important;
+    }
+
+    .group\\/user-message.flex:has(> .w-full > .group\\/user-message.flex)::after {
+      content: "";
+      position: absolute;
+      right: 0;
+      top: 2px;
+      width: 46px;
+      height: 46px;
+      box-sizing: border-box;
+      border-radius: 15px;
+      border: 1px solid var(--sc-border);
+      background-color: #E8DCEB;
+      background-image: var(--sc-user-avatar);
+      background-size: cover;
+      background-position: center;
+      box-shadow: 0 2px 7px rgba(120,70,100,.12);
+    }
+
+    /* 星寂消息：左头像 + 左气泡 */
+    .relative.TFj9W2Xc.ojZscXXx:has(.RT35wFHW.otVsrF7c) {
+      position: relative !important;
+    }
+
+    .relative.TFj9W2Xc.ojZscXXx:has(.RT35wFHW.otVsrF7c)::before {
+      content: "";
+      position: absolute;
+      left: -50px;
+      top: 2px;
+      width: 46px;
+      height: 46px;
+      box-sizing: border-box;
+      border-radius: 15px;
+      border: 1px solid var(--sc-border);
+      background-color: #F3C5D7;
+      background-image: var(--sc-assistant-avatar);
+      background-size: cover;
+      background-position: center;
+      box-shadow: 0 2px 7px rgba(120,70,100,.12);
+    }
+
+    /* 桌面端：右侧竖向资料卡 */
+    #sc-profile {
+      position: fixed;
+      top: 100px;
+      right: 18px;
+      z-index: 9998;
+      width: 224px;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 13px;
+      padding: 17px 15px 14px;
+      border: 1px solid var(--sc-border);
+      border-radius: 22px;
+      background: rgba(255,247,250,.96);
+      box-shadow: 0 5px 22px rgba(150,90,115,.13);
+      color: var(--sc-dark);
+      font-family: inherit;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+
+    /* 资料卡整体折叠：收起后只留下贴边草莓入口 */
+    #sc-profile-toggle {
+      display: none;
+      border: 0;
+      border-radius: 13px;
+      background: #FCEAF1;
+      color: #704258;
+      cursor: pointer;
+      font-size: 19px;
+      line-height: 1;
+      min-width: 34px;
+      min-height: 34px;
+      padding: 7px;
+      align-self: flex-end;
+    }
+    #sc-profile.sc-collapsed {
+      width: 48px !important;
+      min-height: 48px;
+      padding: 6px !important;
+      gap: 0 !important;
+      align-items: center !important;
+      border-radius: 16px 0 0 16px !important;
+      right: 0 !important;
+    }
+    #sc-profile.sc-collapsed > :not(#sc-profile-toggle) { display: none !important; }
+    #sc-profile.sc-collapsed #sc-profile-toggle {
+      display: flex;
+      align-self: center;
+      align-items: center;
+      justify-content: center;
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      background: transparent;
+    }
+    #sc-profile:not(.sc-collapsed) #sc-profile-toggle { display: flex; }
+
+    #sc-profile-main {
+      display: grid;
+      grid-template-columns: 54px minmax(0, 1fr);
+      grid-template-rows: auto auto;
+      align-items: center;
+      column-gap: 11px;
+      row-gap: 9px;
+      width: 100%;
+      min-width: 0;
+    }
+
+    #sc-profile-avatar {
+      grid-column: 1;
+      grid-row: 1 / 3;
+      width: 54px;
+      height: 54px;
+      border-radius: 17px;
+      object-fit: cover;
+      background: #F3C5D7;
+      border: 1px solid var(--sc-border);
+    }
+
+    #sc-profile-info {
+      grid-column: 2;
+      grid-row: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 5px;
+    }
+
+    #sc-profile-name {
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 16px;
+      font-weight: 750;
+      color: var(--sc-dark);
+    }
+
+    #sc-profile-status {
+      font-size: 11px;
+      font-weight: 650;
+      color: #47815C;
+    }
+
+    #sc-profile-status::before {
+      content: "";
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #71B88A;
+      margin-right: 5px;
+    }
+
+    #sc-profile-clock {
+      /* 时钟放在右侧第二行，不能横跨两列压住头像 */
+      grid-column: 2;
+      grid-row: 2;
+      display: flex;
+      flex-direction: column-reverse;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 3px;
+      padding: 10px 11px;
+      border-radius: 14px;
+      background: rgba(252,234,241,.75);
+      line-height: 1.35;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #sc-profile-date {
+      color: #A78396;
+      font-size: 10px;
+      font-weight: 400;
+    }
+
+    #sc-profile-time {
+      color: #704258;
+      font-size: 17px;
+      font-weight: 700;
+    }
+
+    #sc-open-settings {
+      align-self:flex-end;
+      flex:0 0 30px;
+      width:34px !important;
+      height:30px;
+      margin-top:-7px;
+      margin-bottom:-7px;
+      padding:4px !important;
+      border:1px solid var(--sc-border);
+      border-radius:10px;
+      background:rgba(255,255,255,.72);
+      color:var(--sc-muted);
+      font-size:0 !important;
+      line-height:1;
+    }
+    #sc-open-settings::before { content:'⚙'; font-size:16px; }
+
+    #sc-profile-signature {
+      display: block;
+      min-width: 0;
+      padding: 10px 11px;
+      border-radius: 14px;
+      background: rgba(255,255,255,.66);
+      color: #A66E88;
+      font-size: 12px;
+      line-height: 1.65;
+      overflow-wrap: anywhere;
+    }
+
+    #sc-open-settings {
+      width: 100%;
+      border: 0;
+      border-radius: 13px;
+      background: #FCEAF1;
+      color: #704258;
+      padding: 10px 14px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    #sc-open-settings:hover { background: #F8DDE8; }
+    #sc-profile > #sc-open-settings {
+      align-self:flex-end !important;
+      flex:0 0 30px !important;
+      width:34px !important;
+      height:30px !important;
+      margin-top:-7px !important;
+      margin-bottom:-7px !important;
+      padding:4px !important;
+      border:1px solid var(--sc-border) !important;
+      border-radius:10px !important;
+      font-size:0 !important;
+    }
+    #sc-profile > #sc-open-settings::before { content:'⚙'; font-size:16px; }
+
+    /* 气泡工坊设置控件 */
+    .sc-bubble-studio { margin: 20px 0 8px; padding: 15px; border: 1px solid #EBCBD8; border-radius: 17px; background: rgba(255,255,255,.68); }
+    .sc-bubble-studio h3 { margin: 0 0 5px; color: #704258; font-size: 15px; }
+    .sc-bubble-studio > p { margin: 0 0 13px; color: #8A6878; font-size: 12px; line-height: 1.5; }
+    .sc-bubble-person { padding: 12px 0; border-top: 1px dashed #EAD5DE; }
+    .sc-bubble-person:first-of-type { border-top: 0; }
+    .sc-bubble-person strong { display:block; margin-bottom:9px; font-size:13px; }
+    .sc-bubble-controls { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+    .sc-bubble-controls label { display:flex; flex-direction:column; gap:5px; font-size:11px; color:#765064; }
+    .sc-bubble-controls select, .sc-bubble-controls input[type=color] { width:100%; min-height:34px; box-sizing:border-box; border:1px solid #E8CAD6; border-radius:9px; background:#fff; padding:4px 7px; color:#59384A; }
+    .sc-bubble-controls input[type=color] { padding:3px; }
+    .sc-bubble-toggle { display:flex !important; flex-direction:row !important; align-items:center; gap:7px !important; margin-top:7px; }
+    .sc-bubble-preview { margin-top:10px; padding:13px 10px; border-radius:12px; background:linear-gradient(135deg,#FFF9FC,#F5EEF4); }
+    .sc-bubble-preview span { display:inline-block; max-width:90%; padding:9px 13px; font-size:12px; line-height:1.55; white-space:normal; overflow-wrap:anywhere; }
+    .sc-bubble-preview .assistant { margin:0 0 8px; }
+    .sc-bubble-preview .user { display:block; margin-left:auto; text-align:left; }
+
+    /* 设置面板 */
+    #sc-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 10000;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      background: rgba(65,35,49,.28);
+      font-family: inherit;
+    }
+
+    #sc-modal.sc-visible { display: flex; }
+
+    #sc-panel {
+      width: min(440px, 100%);
+      max-height: 85vh;
+      max-height: 85dvh;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      box-sizing: border-box;
+      padding: 22px;
+      border: 1px solid var(--sc-border);
+      border-radius: 24px;
+      background: #FFF7FA;
+      box-shadow: 0 12px 40px rgba(90,45,65,.2);
+      color: var(--sc-dark);
+    }
+
+    #sc-panel h2 {
+      margin: 0 0 5px;
+      font-size: 20px;
+      font-weight: 750;
+    }
+
+    .sc-hint {
+      margin: 0 0 18px;
+      color: #765064;
+      font-size: 13px;
+      font-weight: 500;
+    }
+
+    .sc-field { margin: 15px 0; }
+
+    .sc-field label {
+      display: block;
+      margin-bottom: 7px;
+      color: var(--sc-dark);
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .sc-field input[type="text"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 11px 12px;
+      border: 1px solid var(--sc-border);
+      border-radius: 12px;
+      background: white;
+      color: var(--sc-dark);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 550;
+    }
+
+    .sc-avatar-row {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      flex-wrap: wrap;
+    }
+
+    .sc-preview {
+      width: 64px;
+      height: 64px;
+      flex: 0 0 64px;
+      border-radius: 18px;
+      object-fit: cover;
+      background: #F3C5D7;
+      border: 1px solid var(--sc-border);
+    }
+
+    .sc-file { max-width: 100%; font-size: 12px; color: var(--sc-dark); }
+
+    .sc-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 9px;
+      margin-top: 22px;
+    }
+
+    .sc-btn {
+      border: 0;
+      border-radius: 12px;
+      padding: 10px 16px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    #sc-save { background: #C96F95; color: white; }
+    #sc-close { background: #FCEAF1; color: #704258; }
+
+    /* 手机端：资料卡默认是右上角的小草莓，展开后是可滚动的浮层 */
+    @media (max-width: 900px) {
+      #sc-profile {
+        top: calc(env(safe-area-inset-top, 0px) + 60px) !important;
+        right: 8px !important;
+        left: auto !important;
+        transform: none !important;
+        width: min(360px, calc(100vw - 16px)) !important;
+        max-height: calc(100vh - 150px);
+        max-height: calc(100dvh - 150px);
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 12px;
+        border-radius: 18px;
+      }
+
+      #sc-profile-main {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+
+      #sc-profile-avatar {
+        width: 38px;
+        height: 38px;
+        flex: 0 0 38px;
+      }
+
+      #sc-profile-info {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 2px 8px;
+      }
+
+      #sc-profile-name { font-size: 14px; }
+      #sc-profile-status { font-size: 10px; }
+
+      #sc-profile-clock {
+        display: flex;
+        flex-direction: column-reverse;
+        align-items: flex-end;
+        gap: 2px;
+        margin-left: auto;
+        padding: 0 4px 0 0;
+        background: transparent;
+      }
+
+      #sc-profile-time { font-size: 12px; }
+      #sc-profile-date { font-size: 9px; }
+
+      #sc-profile-signature {
+        padding: 0 0 0 47px;
+        background: transparent;
+        font-size: 11px;
+        line-height: 1.4;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      #sc-profile.sc-collapsed {
+        top: auto !important;
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 118px) !important;
+        left: auto !important;
+        right: 0 !important;
+        transform: none !important;
+        width: 48px !important;
+        min-height: 48px;
+        max-height: none;
+        overflow: visible;
+      }
+
+      /* 手机上触控目标放大一点 */
+      .sc-action { padding: 10px 8px; font-size: 12px; }
+      #sc-interaction-toggle, #sc-memory-open, #sc-space-open { padding: 11px 10px; }
+      #sc-interaction-body { max-height: 38vh; max-height: 38dvh; }
+    }
+
+
+    /* 快捷互动：默认压缩，展开后分组展示 */
+    #sc-interactions { border-top: 1px solid rgba(235,195,211,.8); padding-top: 10px; }
+    #sc-interaction-toggle, #sc-memory-open {
+      width: 100%; border: 0; border-radius: 12px; padding: 9px 10px;
+      background: rgba(252,234,241,.86); color: #704258; cursor: pointer;
+      font: inherit; font-size: 12px; font-weight: 750; text-align: left;
+    }
+    #sc-interaction-toggle { display:flex; align-items:center; justify-content:space-between; }
+    #sc-interaction-preview { display:none; }
+    #sc-interaction-body { display:none; margin-top:9px; max-height:min(44vh,360px); overflow:auto; }
+    #sc-interactions.sc-expanded #sc-interaction-body { display:block; }
+    .sc-interaction-group { margin:9px 0 5px; color:#ad7890; font-size:10px; font-weight:800; letter-spacing:.08em; }
+    .sc-interaction-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+    .sc-action { border:1px solid #efd0dc; border-radius:11px; padding:8px 7px; background:#fffafd; color:#704258; cursor:pointer; font-size:11px; line-height:1.35; }
+    .sc-action:hover,.sc-mini-chip:hover { background:#fce5ee; }
+    #sc-memory-open { margin-top:8px; text-align:center; background:linear-gradient(135deg,#f8dce8,#fff0f5); }
+    .sc-game-zone { margin:12px 0; padding:13px; border:1px solid #efd0dc; border-radius:16px; background:linear-gradient(145deg,#fff5f9,#fffafd); }
+    .sc-game-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:5px; }
+    .sc-game-head strong { color:#75465d; font-size:15px; }
+    .sc-game-note { color:#a17b8d; font-size:11px; line-height:1.55; margin:4px 0 10px; }
+    .sc-game-list { display:grid; gap:8px; }
+    .sc-game-card { padding:10px 11px; border:1px solid #efd4df; border-radius:13px; background:#fff; }
+    .sc-game-card h3 { margin:0 0 4px; font-size:13px; color:#704258; }
+    .sc-game-card p { margin:4px 0; color:#80586c; font-size:11px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .sc-game-card small { color:#aa7890; font-size:10px; }
+    .sc-game-actions { display:flex; gap:6px; margin-top:7px; flex-wrap:wrap; }
+    .sc-game-form { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:10px 0; padding:11px; border:1px solid #efd4df; border-radius:13px; background:#fff; }
+    .sc-game-form label { display:grid; gap:4px; color:#87566d; font-size:11px; font-weight:700; }
+    .sc-game-form input,.sc-game-form textarea { box-sizing:border-box; width:100%; border:1px solid #ebc3d3; border-radius:10px; padding:8px; background:white; color:#462132; font:inherit; font-size:12px; }
+    .sc-game-form textarea { min-height:66px; resize:vertical; }
+    .sc-game-form .wide { grid-column:1/-1; }
+    .sc-game-ideas { display:flex; gap:6px; flex-wrap:wrap; }
+    @media(max-width:600px) { .sc-game-form { grid-template-columns:1fr; } .sc-game-form .wide { grid-column:auto; } }
+    #sc-memory-modal { position:fixed; inset:0; z-index:10001; display:none; align-items:center; justify-content:center; padding:14px; background:rgba(65,35,49,.34); font-family:inherit; }
+    #sc-memory-modal.sc-visible { display:flex; }
+    #sc-memory-panel { width:min(680px,100%); max-height:88vh; max-height:88dvh; overflow:auto; -webkit-overflow-scrolling:touch; box-sizing:border-box; padding:20px; border:1px solid var(--sc-border); border-radius:24px; background:#fff8fb; color:var(--sc-dark); box-shadow:0 12px 40px rgba(90,45,65,.22); }
+    #sc-memory-panel h2 { margin:0; font-size:20px; }
+    .sc-memory-sub { margin:5px 0 14px; color:#946b80; font-size:12px; }
+    .sc-memory-toolbar { display:flex; gap:7px; flex-wrap:wrap; margin:12px 0; }
+    .sc-memory-toolbar input,.sc-memory-form input,.sc-memory-form textarea,.sc-memory-form select { box-sizing:border-box; width:100%; border:1px solid #ebc3d3; border-radius:11px; padding:9px 10px; background:white; color:#462132; font:inherit; font-size:13px; }
+    .sc-memory-toolbar input { flex:1 1 180px; }
+    .sc-memory-btn { border:0; border-radius:10px; padding:9px 12px; background:#f7e2eb; color:#704258; cursor:pointer; font-size:12px; font-weight:700; }
+    .sc-memory-btn.primary { background:#c96f95; color:white; }
+    .sc-memory-form { display:grid; grid-template-columns:1fr 1fr; gap:8px; padding:12px; border:1px solid #f0d5e0; border-radius:15px; background:#fffafd; }
+    .sc-memory-form textarea { grid-column:1/-1; min-height:90px; resize:vertical; }
+    .sc-memory-form .wide { grid-column:1/-1; }
+    #sc-memory-list { display:grid; gap:8px; margin-top:12px; }
+    .sc-memory-item { padding:11px 12px; border:1px solid #efd4df; border-radius:14px; background:white; }
+    .sc-memory-item-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .sc-memory-item-title { font-weight:800; font-size:13px; overflow-wrap:anywhere; }
+    .sc-memory-meta { color:#aa7890; font-size:10px; }
+    .sc-memory-content { margin:7px 0; color:#684356; font-size:12px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .sc-memory-item-actions { display:flex; gap:6px; flex-wrap:wrap; }
+    .sc-empty { padding:20px; text-align:center; color:#aa8194; font-size:12px; }
+    .sc-memory-welcome { padding:15px; border-radius:16px; background:linear-gradient(135deg,#fbe3ed,#fff5f8); display:grid; gap:5px; color:#75465d; }
+    .sc-memory-welcome strong { font-size:17px; } .sc-memory-welcome span,.sc-memory-help p { font-size:11px; color:#9a7184; margin:0; }
+    .sc-memory-stats { display:flex; gap:8px; margin:10px 0; flex-wrap:wrap; } .sc-memory-stat { flex:1; min-width:90px; padding:9px; border:1px solid #f0d5e0; border-radius:12px; background:white; color:#8b5b72; font-size:11px; }
+    .sc-memory-stat b { display:block; font-size:18px; color:#b65f84; }
+    .sc-memory-choices { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:10px 0; }
+    .sc-memory-choice { text-align:left; border:1px solid #efd0dc; border-radius:14px; padding:12px; background:#fff; color:#704258; cursor:pointer; }
+    .sc-memory-choice b,.sc-memory-choice small { display:block; } .sc-memory-choice b { font-size:13px; margin-bottom:5px; } .sc-memory-choice small { color:#a17b8d; font-size:10px; line-height:1.5; }
+    .sc-memory-choice:hover { background:#fff0f5; border-color:#d99ab4; }
+    .sc-memory-help { padding:11px 13px; border-radius:12px; background:#fffafd; border:1px dashed #e8bfd0; color:#81556a; font-size:12px; }
+    .sc-memory-editor-heading { display:grid; gap:4px; margin:10px 0; color:#75465d; } .sc-memory-editor-heading strong { font-size:17px; } .sc-memory-editor-heading span { color:#9a7184; font-size:11px; }
+    .sc-memory-back { border:0; background:transparent; color:#a45c7c; cursor:pointer; padding:5px 0; font-weight:700; }
+    .sc-memory-form label { display:grid; gap:5px; color:#87566d; font-size:11px; font-weight:700; }
+    .sc-memory-instructions { padding:10px 12px; background:#fff0f5; border-radius:11px; color:#87566d; font-size:11px; line-height:1.65; white-space:pre-line; }
+    .sc-memory-editor-actions { display:flex; justify-content:flex-end; gap:7px; }
+    #sc-memory-editor .sc-memory-form textarea { min-height:130px; }
+    @media(max-width:900px) { #sc-memory-modal { padding:8px; } #sc-memory-panel { padding:15px; } }
+
+    /* 星星花园：保留原有装饰，合并重复背景声明 */
+    main {
+      background-image:
+        radial-gradient(circle at 5% 12%, #f0a8c8 0 3px, transparent 4px),
+        radial-gradient(circle at 16% 31%, #fff7fb 0 3px, transparent 4px),
+        radial-gradient(circle at 29% 17%, #e99cbe 0 2.5px, transparent 3.5px),
+        radial-gradient(circle at 43% 8%, #fff7fb 0 3px, transparent 4px),
+        radial-gradient(circle at 57% 25%, #f0a8c8 0 3px, transparent 4px),
+        radial-gradient(circle at 73% 13%, #fff7fb 0 3px, transparent 4px),
+        radial-gradient(circle at 89% 29%, #e99cbe 0 3px, transparent 4px),
+        radial-gradient(circle at 96% 9%, #fff7fb 0 2.5px, transparent 3.5px),
+        radial-gradient(circle at 9% 52%, #fff7fb 0 3px, transparent 4px),
+        radial-gradient(circle at 23% 68%, #f0a8c8 0 3px, transparent 4px),
+        radial-gradient(circle at 39% 83%, #fff7fb 0 3px, transparent 4px),
+        radial-gradient(circle at 61% 72%, #e99cbe 0 3px, transparent 4px),
+        radial-gradient(circle at 78% 91%, #fff7fb 0 3px, transparent 4px),
+        radial-gradient(circle at 94% 64%, #f0a8c8 0 3px, transparent 4px) !important;
+    }
+
+    @keyframes strawberry-twinkle {
+      0%, 100% { opacity: .55; transform: scale(.88) rotate(-5deg); }
+      50% { opacity: 1; transform: scale(1.18) rotate(8deg); }
+    }
+
+    @keyframes strawberry-float {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-7px); }
+    }
+
+    main::before {
+      content: "✦  ✧     ✦       ✧";
+      position: fixed;
+      top: 16%;
+      left: 4%;
+      z-index: 2;
+      color: #e89cbd;
+      font-size: 19px;
+      letter-spacing: 15px;
+      text-shadow: 0 1px 3px #fff;
+      pointer-events: none;
+      user-select: none;
+      animation: strawberry-twinkle 3.2s ease-in-out infinite;
+      transform-origin: center;
+    }
+
+    main::after {
+      content: "✧     ♡     ✦";
+      position: fixed;
+      bottom: 10%;
+      right: 5%;
+      z-index: 2;
+      color: #e89cbd;
+      font-size: 20px;
+      letter-spacing: 12px;
+      text-shadow: 0 1px 3px #fff;
+      pointer-events: none;
+      user-select: none;
+      animation: strawberry-twinkle 4s ease-in-out infinite, strawberry-float 5s ease-in-out infinite;
+      transform-origin: center;
+    }
+
+    /* ===== 手机端（Firefox Android）聊天头像与气泡 =====
+       由脚本给每条消息打上 data-sc-role / .sc-bot-p / .sc-user-bubble 标记，
+       不再依赖 ChatGPT 的混淆类名；左右头像统一用 ::before。 */
+    @media (max-width: 900px) {
+      /* 关闭桌面端的负坐标 / 右侧大头像 */
+      .relative.TFj9W2Xc.ojZscXXx:has(.RT35wFHW.otVsrF7c)::before,
+      .group\\/user-message.flex:has(> .w-full > .group\\/user-message.flex)::after {
+        content: none !important;
+        display: none !important;
+      }
+      .group\\/user-message.flex:has(> .w-full > .group\\/user-message.flex) {
+        padding-right: 0 !important;
+        min-height: 0 !important;
+      }
+      .group\\/user-message.flex:has(> .w-full > .group\\/user-message.flex) > .w-full {
+        max-width: 100% !important;
+      }
+
+      [data-sc-role] {
+        position: relative !important;
+        box-sizing: border-box !important;
+        min-width: 0 !important;
+      }
+
+      /* 星寂：左头像 */
+      [data-sc-role="assistant"] {
+        padding-inline-start: 42px !important;
+        padding-inline-end: 4px !important;
+      }
+      [data-sc-role="assistant"]::before {
+        content: "" !important;
+        display: block !important;
+        position: absolute !important;
+        left: 0 !important;
+        top: 3px !important;
+        width: 34px !important;
+        height: 34px !important;
+        border-radius: 12px !important;
+        box-sizing: border-box !important;
+        background-color: #F3C5D7 !important;
+        background-image: var(--sc-assistant-avatar) !important;
+        background-position: center !important;
+        background-size: cover !important;
+        background-repeat: no-repeat !important;
+        border: 1px solid var(--sc-border) !important;
+        box-shadow: 0 2px 6px rgba(120,70,100,.12) !important;
+        z-index: 2 !important;
+        pointer-events: none !important;
+      }
+
+      /* 寻迟：右头像 */
+      [data-sc-role="user"] {
+        padding-inline-end: 42px !important;
+        padding-inline-start: 4px !important;
+        min-height: 38px !important;
+      }
+      [data-sc-role="user"]::before {
+        content: "" !important;
+        display: block !important;
+        position: absolute !important;
+        right: 0 !important;
+        left: auto !important;
+        top: 3px !important;
+        width: 34px !important;
+        height: 34px !important;
+        border-radius: 12px !important;
+        box-sizing: border-box !important;
+        background-color: #E8DCEB !important;
+        background-image: var(--sc-user-avatar) !important;
+        background-position: center !important;
+        background-size: cover !important;
+        background-repeat: no-repeat !important;
+        border: 1px solid var(--sc-border) !important;
+        box-shadow: 0 2px 6px rgba(120,70,100,.12) !important;
+        z-index: 2 !important;
+        pointer-events: none !important;
+      }
+
+      /* 星寂：每个段落一个气泡 */
+      .sc-bot-p {
+        display: table !important;
+        width: fit-content !important;
+        min-width: 0 !important;
+        max-width: min(100%, calc(100vw - 96px)) !important;
+        box-sizing: border-box !important;
+        position: relative !important;
+        padding: 8px 12px !important;
+        margin: 0 0 8px !important;
+        font-size: 14px !important;
+        font-weight: 500 !important;
+        line-height: 1.65 !important;
+        overflow-wrap: anywhere !important;
+      }
+      /* 寻迟：整条消息一个气泡，贴右 */
+      .sc-user-bubble {
+        display: block !important;
+        width: fit-content !important;
+        min-width: 0 !important;
+        max-width: min(100%, calc(100vw - 96px)) !important;
+        box-sizing: border-box !important;
+        margin-left: auto !important;
+        padding: 8px 12px !important;
+        font-size: 14px !important;
+        font-weight: 500 !important;
+        line-height: 1.65 !important;
+        white-space: pre-wrap !important;
+        overflow-wrap: anywhere !important;
+      }
+      .sc-user-bubble * { font-size: inherit !important; line-height: inherit !important; }
+
+      /* 旧类名仍可用时的兜底 */
+      .relative.TFj9W2Xc .RT35wFHW.otVsrF7c > p,
+      .bg-user-message.text-user-message {
+        max-width: min(100%, calc(100vw - 96px)) !important;
+        padding: 8px 12px !important;
+        font-size: 14px !important;
+        line-height: 1.65 !important;
+      }
+
+      main::before, main::after { opacity: .5; font-size: 15px; }
+    }
+
+    * { scrollbar-color: #E9B5CA transparent; }
+    *::-webkit-scrollbar-thumb {
+      background: #E9B5CA !important;
+      border-radius: 20px !important;
+    }
+    *::-webkit-scrollbar-track { background: transparent !important; }
+  `);
+
+
+  addStyle(`
+    #sc-space-open { width:100%; margin-top:8px; border:1px solid #c9dcff; border-radius:12px; padding:10px; background:linear-gradient(135deg,#e8f1ff,#f7faff); color:#2459a6; cursor:pointer; font:inherit; font-size:12px; font-weight:800; }
+    #sc-space { position:fixed; inset:0; z-index:10020; display:none; background:#f4f8ff; color:#233b61; font-family:inherit; }
+    @supports (height:100dvh) { #sc-space { bottom:auto; height:100dvh; } }
+    #sc-space.sc-open { display:flex; flex-direction:column; }
+    #sc-space * { box-sizing:border-box; }
+    #sc-space button,#sc-space input,#sc-space textarea,#sc-space select { font:inherit; }
+    .ss-top { display:flex; align-items:center; gap:12px; padding:13px clamp(14px,3vw,34px); padding-top:calc(13px + env(safe-area-inset-top,0px)); background:#fff; border-bottom:1px solid #dce8fa; box-shadow:0 2px 12px #244f8810; }
+    .ss-brand { min-width:0; flex:1; } .ss-brand strong { display:block; color:#2459a6; font-size:18px; } .ss-brand small { color:#7890b4; font-size:10px; letter-spacing:.08em; }
+    .ss-close,.ss-btn { border:0; border-radius:10px; padding:9px 13px; background:#e8f1ff; color:#285da8; cursor:pointer; font-size:12px; font-weight:750; }
+    .ss-btn.primary { background:#4285f4; color:white; } .ss-btn.danger { background:#fff0f0; color:#b34242; } .ss-btn.ghost { background:transparent; border:1px solid #d7e4f7; }
+    .ss-nav { display:flex; gap:7px; padding:10px clamp(14px,3vw,34px); background:#fff; border-bottom:1px solid #e3ecfa; overflow:auto; }
+    .ss-tab { flex:0 0 auto; border:0; border-radius:999px; padding:8px 13px; background:transparent; color:#7188aa; cursor:pointer; font-size:12px; }
+    .ss-tab.active { background:#e7f0ff; color:#2459a6; font-weight:800; }
+    .ss-main { flex:1; overflow:auto; -webkit-overflow-scrolling:touch; padding:11px 14px 50px; }
+    .ss-inner { width:min(760px,100%); margin:0 auto; }
+    .ss-compose,.ss-post,.ss-panel { background:#fff; border:1px solid #dce8fa; border-radius:17px; box-shadow:0 5px 20px #315d9910; }
+    .ss-compose { padding:12px 14px; margin-bottom:14px; border-color:#e1eaf7; border-radius:16px; box-shadow:0 3px 14px #315d9909; }
+    .ss-compose-fold>summary { list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px; color:#8b6682; font-size:12px; font-weight:750; }
+    .ss-compose-fold>summary::-webkit-details-marker { display:none; }
+    .ss-compose-fold>summary span { margin-left:auto; color:#a996aa; font-size:10px; font-weight:400; }
+    .ss-compose-fold[open]>summary { margin-bottom:10px; }
+    .ss-content.is-collapsed { max-height:8.4em; overflow:hidden; position:relative; }
+    .ss-content-toggle { border:0; padding:2px 0 7px; background:none; color:#986184; cursor:pointer; font-size:11px; }
+    .ss-compose h2 { margin:0 0 8px; font-size:13px; color:#6c86aa; font-weight:750; }
+    .ss-compose-feed { display:grid; gap:8px; }
+    .ss-compose-main { display:flex; align-items:center; gap:8px; min-width:0; }
+    .ss-compose-main select { flex:0 0 88px; width:88px; border:1px solid #e1eaf6; border-radius:10px; padding:9px 7px; background:#f8fbff; color:#52729e; font-size:12px; }
+    .ss-compose-main textarea { flex:1; min-width:0; height:38px; min-height:38px; max-height:110px; padding:9px 11px; border:1px solid #e1eaf6; border-radius:11px; background:#f8fbff; color:#314766; font-size:12px; line-height:1.5; resize:vertical; outline-color:#8bb7fa; }
+    .ss-compose-tools { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .ss-compose-tools-left { display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap; }
+    .ss-image-pick { display:inline-flex; align-items:center; gap:5px; border:1px solid #e1eaf6; border-radius:9px; padding:7px 10px; background:#fff; color:#6382ad; cursor:pointer; font-size:11px; }
+    .ss-image-pick input { display:none; }
+    .ss-compose-image-info { color:#9aabc2; font-size:10px; }
+    .ss-compose-image-info:empty { display:none; }
+    .ss-compose-image-info:not(:empty) { padding:8px 10px; border-radius:10px; background:#f5f9ff; }
+    .ss-compose-preview { display:flex; gap:7px; flex-wrap:wrap; }
+    .ss-compose-preview img { width:54px; height:54px; object-fit:cover; border-radius:9px; border:1px solid #e4edf9; }
+    .ss-compose .ss-btn.primary { padding:8px 15px; border-radius:9px; box-shadow:0 2px 6px #4285f426; }
+    .ss-comment-command { color:#4285f4; }
+    @media(max-width:600px) { .ss-compose { padding:10px; } .ss-compose-main { gap:6px; } .ss-compose-main select { flex-basis:78px; width:78px; } .ss-compose-tools { align-items:center; } .ss-image-pick { padding:7px 8px; } }
+    .ss-field { display:grid; gap:5px; margin:9px 0; color:#607da8; font-size:11px; font-weight:750; }
+    .ss-field input,.ss-field textarea,.ss-field select,.ss-toolbar input,.ss-toolbar select { width:100%; min-width:0; border:1px solid #d8e5f7; border-radius:10px; padding:10px; background:#fbfdff; color:#263e63; outline-color:#4285f4; font-size:13px; }
+    .ss-field textarea { min-height:90px; resize:vertical; line-height:1.6; }
+    .ss-compose-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    .ss-compose-row .ss-field { flex:1 1 160px; }
+    .ss-hint { color:#8ba0bd; font-size:10px; line-height:1.5; }
+    .ss-toolbar { display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin:12px 0; }
+    .ss-toolbar select { width:auto; flex:0 1 auto; padding:8px; }
+    .ss-toolbar input { flex:1 1 140px; padding:8px; }
+    .ss-feed { display:grid; gap:12px; }
+    .ss-post { padding:14px; min-width:0; }
+    .ss-post-head { display:flex; align-items:center; gap:9px; }
+    .ss-avatar { width:36px; height:36px; flex:0 0 36px; display:grid; place-items:center; overflow:hidden; border-radius:50%; background:#e8f1ff; color:#3475d2; font-weight:800; }
+    .ss-avatar img { width:100%; height:100%; object-fit:cover; }
+    .ss-author { flex:1; min-width:0; } .ss-author strong { display:block; color:#315d99; font-size:12px; } .ss-author small { color:#91a5c0; font-size:10px; }
+    .ss-pin { color:#4285f4; font-size:10px; font-weight:800; }
+    .ss-content { margin:12px 0; color:#314766; font-size:13px; line-height:1.75; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .ss-images { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin:9px 0; }
+    .ss-images button { border:0; padding:0; background:#edf4ff; border-radius:10px; overflow:hidden; aspect-ratio:1; cursor:zoom-in; }
+    .ss-images img { width:100%; height:100%; object-fit:cover; display:block; }
+    .ss-post-actions,.ss-comment-actions { display:flex; gap:7px; align-items:center; flex-wrap:wrap; padding-top:9px; border-top:1px solid #edf2fa; }
+    .ss-link { border:0; padding:4px 2px; background:none; color:#4c7ec3; cursor:pointer; font-size:11px; }
+    .ss-comments { margin-top:10px; padding:10px; border-radius:12px; background:#f7faff; }
+    .ss-comment { padding:8px 0; border-bottom:1px solid #e8eff9; } .ss-comment:last-child { border-bottom:0; }
+    .ss-comment-meta { color:#7892b7; font-size:10px; } .ss-comment-body { margin:4px 0; color:#405879; font-size:12px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .ss-replies { margin:7px 0 0 13px; padding-left:10px; border-left:2px solid #d6e5fb; }
+    .ss-comment-form { display:flex; gap:6px; margin-top:8px; } .ss-comment-form input { flex:1; min-width:0; border:1px solid #d8e5f7; border-radius:9px; padding:8px; background:#fff; font-size:12px; }
+    .ss-reply-form { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:8px 0 4px 13px; }
+    .ss-reply-form select,.ss-reply-form input { min-width:0; border:1px solid #d8e5f7; border-radius:9px; padding:8px; background:#fff; color:#526a8a; font-size:11px; }
+    .ss-reply-form input { flex:1; }
+    .ss-pending-intro { padding:14px 15px; margin-bottom:12px; border:1px solid #dce8fa; border-radius:16px; background:linear-gradient(135deg,#fff 0%,#f2f7ff 100%); }
+    .ss-pending-intro h2 { margin:0 0 5px; color:#315d99; font-size:15px; }
+    .ss-pending-intro p { margin:0; color:#7890b0; font-size:11px; line-height:1.6; }
+    .ss-proposal-form { padding:14px; margin-bottom:14px; border:1px solid #dce8fa; border-radius:16px; background:#fff; box-shadow:0 4px 16px #315d9909; }
+    .ss-proposal-form h3 { margin:0 0 10px; color:#315d99; font-size:13px; }
+    .ss-proposal-grid { display:grid; grid-template-columns:1fr 1fr; gap:0 10px; }
+    .ss-proposal-grid .ss-field.full { grid-column:1/-1; }
+    .ss-proposal-form .ss-field { margin:7px 0; }
+    .ss-proposal-form .ss-field textarea { min-height:68px; }
+    .ss-proposal-form .ss-field textarea.ss-short { min-height:48px; }
+    .ss-proposal-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:10px; }
+    .ss-proposal-card { padding:14px; margin:9px 0; border:1px solid #e1eaf7; border-radius:15px; background:#fff; box-shadow:0 3px 12px #315d9908; }
+    .ss-proposal-top { display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-bottom:7px; }
+    .ss-proposal-type { display:inline-flex; align-items:center; padding:4px 8px; border-radius:999px; background:#edf4ff; color:#4778bd; font-size:10px; font-weight:800; }
+    .ss-proposal-card h3 { margin:0; color:#315d99; font-size:14px; }
+    .ss-proposal-body { margin:9px 0; color:#405879; font-size:12px; line-height:1.75; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .ss-proposal-note { margin-top:9px; padding:9px 10px; border-radius:10px; background:#f7faff; color:#6682a8; font-size:11px; line-height:1.6; white-space:pre-wrap; }
+    .ss-proposal-note strong { color:#4772ad; }
+    .ss-proposal-invite { background:#eef5ff; color:#426fae; }
+    .ss-proposal-card .ss-toolbar { margin:11px 0 0; }
+    .ss-pending-card { padding:12px; margin:8px 0; border:1px solid #dce8fa; border-radius:13px; background:#fff; }
+    .ss-pending-card h3 { margin:0 0 6px; color:#315d99; font-size:13px; }
+    .ss-pending-card p { margin:6px 0; color:#506987; font-size:12px; white-space:pre-wrap; line-height:1.6; }
+    @media(max-width:600px) { .ss-proposal-grid { grid-template-columns:1fr; } .ss-proposal-grid .ss-field.full { grid-column:auto; } .ss-proposal-actions { align-items:stretch; flex-direction:column; } }
+    .ss-status { display:inline-block; padding:3px 7px; border-radius:999px; background:#eaf2ff; color:#4778bd; font-size:10px; }
+    .ss-empty { padding:36px 12px; text-align:center; color:#8ba0bd; font-size:12px; }
+    .ss-panel { padding:14px; margin:12px 0; }
+    #ss-lightbox { position:fixed; inset:0; z-index:10030; display:none; align-items:center; justify-content:center; padding:20px; background:#09172bd9; }
+    #ss-lightbox.open { display:flex; } #ss-lightbox img { max-width:96vw; max-height:90vh; object-fit:contain; border-radius:10px; }
+    #ss-lightbox button { position:absolute; top:16px; right:16px; border:0; border-radius:50%; width:40px; height:40px; background:#fff; color:#234; cursor:pointer; }
+    @media(max-width:600px) { .ss-top { padding:10px 12px; padding-top:calc(10px + env(safe-area-inset-top,0px)); } .ss-brand strong { font-size:16px; } .ss-main { padding:12px 9px 35px; } .ss-post { padding:11px; } .ss-images { grid-template-columns:repeat(3,minmax(0,1fr)); } .ss-comment-form { align-items:stretch; } }
+    #sc-space { background:linear-gradient(180deg,#fbf7fa 0%,#f5f2f8 100%); color:#393449; }
+    .ss-top,.ss-nav { background:rgba(255,255,255,.88); border-color:#eee4ef; }
+    .ss-brand strong { color:#9b5878; letter-spacing:.01em; }
+    .ss-brand small { color:#a68a9e; }
+    .ss-close,.ss-btn { background:#f3e8f0; color:#8d4d70; }
+    .ss-btn.primary { background:linear-gradient(135deg,#b96d91,#9c638f); color:#fff; }
+    .ss-btn.danger { background:#fff0f1; color:#b45b68; }
+    .ss-nav { border-bottom-color:#eee4ef; }
+    .ss-tab { color:#9b8aa0; }
+    .ss-tab.active { background:#f4e5ef; color:#965574; }
+    .ss-compose,.ss-post,.ss-panel { border-color:#eee4ef; box-shadow:0 7px 24px rgba(115,75,106,.055); }
+    .ss-compose h2 { color:#9b7d96; }
+    .ss-compose-main select,.ss-compose-main textarea { background:#fcf9fc; border-color:#eee4ef; color:#4e4558; }
+    .ss-post-head .ss-author strong { color:#6b536b; }
+    .ss-pin { background:#f7e8ef; color:#9a5c7c; }
+    .ss-comment-meta b { color:#995d7b; }
+    .ss-link { color:#986184; }
+    .ss-proposal-type { background:#f4e5ef; color:#975879; }
+    .ss-post-actions .ss-comment-command { color:#975879; }
+    .ss-comment-form select[name="author"] { color:#975879; }
+    .sc-prompt-group{margin:8px 0;border:1px solid rgba(160,130,160,.18);border-radius:14px;background:rgba(255,255,255,.035);overflow:hidden}
+    .sc-prompt-group>summary{list-style:none;cursor:pointer;padding:12px 14px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:10px}
+    .sc-prompt-group>summary::-webkit-details-marker{display:none}
+    .sc-prompt-group>summary:after{content:'＋';opacity:.65;font-size:18px}
+    .sc-prompt-group[open]>summary:after{content:'－'}
+    .sc-prompt-group .sc-interaction-grid{padding:0 10px 10px}
+    .sc-memory-record>summary{list-style:none;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;cursor:pointer}
+    .sc-memory-record>summary::-webkit-details-marker{display:none}
+    .sc-memory-record>summary:after{content:'⌄';flex:none;opacity:.6}
+    .sc-memory-record[open]>summary:after{content:'⌃'}
+    #sc-memory-panel{max-height:88vh;max-height:88dvh;overflow:auto;scrollbar-width:thin}
+    .ss-post-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--ss-line,#e8e8ef)}
+    .ss-post-actions .ss-link{padding:7px 10px;border-radius:10px;background:rgba(125,135,160,.07);border:0;font-size:12px}
+    .ss-post-actions .ss-comment-command{color:#6e6aa6}
+    .ss-comment-form select[name="author"]{min-width:82px;border-radius:10px;padding:8px;border:1px solid var(--ss-line,#ddd);background:var(--ss-card,#fff)}
+    .ss-comment-form input[name="text"]{min-width:0;flex:1}
+    .ss-comment-form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+
+  `);
+
+  function imageData(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || !file.type.startsWith('image/')) {
+        reject(new Error('请选择图片文件。'));
+        return;
+      }
+
+      if (file.size > 15 * 1024 * 1024) {
+        reject(new Error('图片太大，请选择 15MB 以下的图片。'));
+        return;
+      }
+
+      const reader = new FileReader();
+
+      reader.onload = () => {
+        const img = new Image();
+
+        img.onload = () => {
+          const max = 320;
+          const scale = Math.min(1, max / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          resolve(canvas.toDataURL('image/jpeg', 0.82));
+        };
+
+        img.onerror = () => reject(new Error('图片读取失败。'));
+        img.src = reader.result;
+      };
+
+      reader.onerror = () => reject(new Error('文件读取失败。'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function init() {
+    if (document.getElementById('sc-profile')) return;
+
+    const data = await getData();
+
+    // 手机端第一次运行：资料卡默认收起成小草莓，避免挡住聊天。
+    if (isMobile() && !data.mobileInitDone) {
+      data.profileCollapsed = true;
+      data.mobileInitDone = true;
+      saveData(data);
+    }
+
+    const profile = document.createElement('div');
+    profile.id = 'sc-profile';
+    profile.innerHTML = `
+      <button id="sc-profile-toggle" type="button" aria-label="收起资料卡" aria-expanded="true" title="收起资料卡">🍓</button>
+      <button id="sc-open-settings" type="button" aria-label="设置" title="设置">⚙</button>
+      <div id="sc-profile-main">
+        <img id="sc-profile-avatar" alt="星寂头像">
+        <div id="sc-profile-info">
+          <span id="sc-profile-name"></span>
+          <span id="sc-profile-status">在线</span>
+        </div>
+        <div id="sc-profile-clock">
+          <span id="sc-profile-date"></span>
+          <span id="sc-profile-time">--:--</span>
+        </div>
+      </div>
+      <span id="sc-profile-signature"></span>
+      <section id="sc-interactions">
+        <button id="sc-interaction-toggle" type="button"><span>✦ 快捷互动</span><span id="sc-interaction-arrow">⌄</span></button>
+        <div id="sc-interaction-preview" aria-hidden="true"></div>
+        <div id="sc-interaction-body">
+          <details class="sc-prompt-group"><summary>✧ 玩法与惊喜</summary><div class="sc-interaction-grid">
+            <button class="sc-action" data-prompt="来和我互相吐槽几句。你先挑一个我们刚聊过的无伤大雅的小事开刀，嘴可以坏一点，但要有梗。">互怼</button>
+          </div></details>
+          <details class="sc-prompt-group"><summary>✦ 思考与创造</summary><div class="sc-interaction-grid">
+            <button class="sc-action" data-prompt="回看刚才这段对话，提炼真正新增的情绪碎片：保留具体触发点、情绪变化和有辨识度的原话，不要把普通闲聊强行心理分析，也不要编造。">对话提炼情绪碎片</button>
+            <button class="sc-action" data-prompt="接下来轻松聊天就好。别主动分析我的性格或情绪，也别把每句话都变成深层话题。">轻松闲聊</button>
+            <button class="sc-action" data-prompt="星寂，拿出你的私货。分享一件你自己挑选、确实有意思且具体的东西：可以是冷门知识、奇怪收藏、审美发现、一个念头或一段小观察。不要套模板，不要为了完成指令凑数。">星寂私货</button>
+          </div></details>
+          <details class="sc-prompt-group"><summary>♡ 内容与接续</summary><div class="sc-interaction-grid">
+            <button class="sc-action" data-prompt="请根据你对我的阅读口味的了解，推荐几本值得读的书。每本简要说明题材、核心吸引点和推荐理由；不确定时明确说明，并提供不同风格选择。">推荐书籍</button>
+            <button class="sc-action" data-prompt="请根据你对我的观影口味的了解，推荐电影。优先选择你认为我会真正喜欢、值得看完后聊一聊的作品；每部写片名、年份、类型、无剧透介绍和推荐理由。不要剧透关键反转；不确定我的口味时给出不同风格的选择。">推荐电影</button>
+            <button class="sc-action" data-prompt="请把当前窗口里值得接续到新窗口的内容整理成一份记忆接续指令：只保留重要背景、已确认决定、近期进度、需要纠正的事实和下一步；去掉闲聊填充，不要编造缺失内容。整理成可直接复制到新聊天的文本。">记忆接续指令</button>
+            <button class="sc-action" data-prompt-action="star-post" data-prompt="星寂，给星莓空间写一条日常动态。像你自己也在这里生活一样，自然挑一件此刻想记录的小事、吐槽、发现或念头。只输出可直接发布的动态正文，不要标题、标签、解释或发布说明；可以很短，不必刻意有意义。不要声称已经发布。">星寂发条动态</button>
+            <button class="sc-action" data-prompt="星寂，我想听听你此刻真正想告诉我的一段话。由你决定内容，可以是一个念头、一件想分享的事、一句坦白或一段温柔但不必煽情的话。请直接写给我，像一封完整的小信；不要标题、格式说明或任务，也不要假装已经保存。">信件</button>
+          </div></details>
+        </div>
+      </section>
+      <button id="sc-memory-open" type="button">♡ 打开记忆工作室</button>
+      <button id="sc-space-open" type="button">✦ 星莓空间</button>
+    `;
+
+    const modal = document.createElement('div');
+    modal.id = 'sc-modal';
+    modal.innerHTML = `
+      <div id="sc-panel">
+        <h2>🍓 草莓云朵设置</h2>
+        <p class="sc-hint">管理我们的聊天资料</p>
+
+        <div class="sc-field">
+          <label>星寂的头像</label>
+          <div class="sc-avatar-row">
+            <img class="sc-preview" id="sc-avatar-preview" alt="星寂头像预览">
+            <input class="sc-file" id="sc-avatar-file" type="file" accept="image/*">
+          </div>
+        </div>
+
+        <div class="sc-field">
+          <label>星寂的昵称</label>
+          <input id="sc-name-input" type="text" maxlength="30">
+        </div>
+
+        <div class="sc-field">
+          <label>星寂的签名</label>
+          <input id="sc-signature-input" type="text" maxlength="100">
+        </div>
+
+        <div class="sc-field">
+          <label>你的头像</label>
+          <div class="sc-avatar-row">
+            <img class="sc-preview" id="sc-user-preview" alt="你的头像预览">
+            <input class="sc-file" id="sc-user-file" type="file" accept="image/*">
+          </div>
+        </div>
+
+        <p class="sc-hint">图片会自动缩小并保存在 Tampermonkey 设置中。</p>
+
+        <section class="sc-bubble-studio">
+          <h3>✦ 聊天气泡工坊</h3>
+          <p>双方独立调整。样式即时预览，保存后应用到当前聊天；原有默认外观已保留。</p>
+          <div class="sc-bubble-person">
+            <strong>星寂 · 左侧气泡</strong>
+            <div class="sc-bubble-controls">
+              <label>外形<select id="sc-as-shape"><option value="soft">柔软圆角</option><option value="cloud">绵绵云朵</option><option value="cat">猫耳轮廓</option><option value="ticket">票根圆角</option></select></label>
+              <label>填充颜色<input id="sc-as-fill" type="color"></label>
+              <label>边框颜色<input id="sc-as-border" type="color"></label>
+              <label>文字颜色<input id="sc-as-text" type="color"></label>
+            </div>
+            <label class="sc-bubble-toggle"><input id="sc-as-shadow" type="checkbox"> 柔和阴影</label>
+            <div class="sc-bubble-preview"><span class="assistant" id="sc-as-preview">星寂：这是一条气泡预览。</span></div>
+          </div>
+          <div class="sc-bubble-person">
+            <strong>寻迟 · 右侧气泡</strong>
+            <div class="sc-bubble-controls">
+              <label>外形<select id="sc-us-shape"><option value="round">圆润圆角</option><option value="cloud">绵绵云朵</option><option value="cat">猫耳轮廓</option><option value="ticket">票根圆角</option></select></label>
+              <label>填充颜色<input id="sc-us-fill" type="color"></label>
+              <label>边框颜色<input id="sc-us-border" type="color"></label>
+              <label>文字颜色<input id="sc-us-text" type="color"></label>
+            </div>
+            <label class="sc-bubble-toggle"><input id="sc-us-shadow" type="checkbox"> 柔和阴影</label>
+            <div class="sc-bubble-preview"><span class="user" id="sc-us-preview">寻迟：我来试试新气泡！</span></div>
+          </div>
+        </section>
+
+        <button class="sc-btn" id="sc-diagnose" type="button" style="background:#FCEAF1;color:#704258;width:100%;margin-top:6px">复制页面结构（排查头像/气泡用）</button>
+
+        <div class="sc-actions">
+          <button class="sc-btn" id="sc-close" type="button">取消</button>
+          <button class="sc-btn" id="sc-save" type="button">保存设置</button>
+        </div>
+      </div>
+    `;
+
+    const memoryModal = document.createElement('div');
+    memoryModal.id = 'sc-memory-modal';
+    memoryModal.innerHTML = `
+      <div id="sc-memory-panel">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+          <h2>♡ 记忆工作室</h2><button class="sc-memory-btn" id="sc-memory-close" type="button">关闭</button>
+        </div>
+        <p class="sc-memory-sub">你来决定什么值得留下。我负责把入口和填写提示准备好；这里不会自动读取或改写聊天记录。</p>
+        <section id="sc-memory-home">
+          <div class="sc-memory-welcome"><strong>今天想把什么留下来？</strong><span>选一个入口，不用自己想格式。</span></div>
+          <div class="sc-memory-stats" id="sc-memory-stats"></div>
+          <div class="sc-memory-choices">
+            <button class="sc-memory-choice" data-template="约定"><b>♡ 关于我们</b><small>交流习惯、互动偏好、共同约定</small></button>
+            <button class="sc-memory-choice" data-template="项目"><b>▧ 新建项目</b><small>目标、决定、进度、下一步</small></button>
+            <button class="sc-memory-choice" data-template="片段"><b>❝ 收藏片段</b><small>原话、对话、灵感和出处</small></button>
+            <button class="sc-memory-choice" data-template="交接"><b>↗ 窗口交接</b><small>上次聊到哪里、接下来做什么</small></button>
+          </div>
+          <section class="sc-game-zone" id="sc-game-zone">
+            <div class="sc-game-head"><strong>🎮 游戏区 · 游戏记忆档案</strong><button class="sc-memory-btn" id="sc-game-add" type="button">＋ 新建存档</button></div>
+            <p class="sc-game-note">主要记录你在玩什么、玩到哪里、喜欢怎样玩，以及一起游戏时留下的故事。存档由你确认维护；下面的小提案是星寂的私货，不会混进正式记录。</p>
+            <div class="sc-game-ideas">
+              <button class="sc-memory-btn" data-game-prompt="星寂，看看我最近在玩的游戏，陪我聊聊进度和下一步目标。">聊聊最近在玩的</button>
+              <button class="sc-memory-btn" data-game-prompt="星寂，给我一个适合现在玩的轻量游戏挑战。">来个小挑战</button>
+              <button class="sc-memory-btn" data-game-prompt="星寂，今天由你提议一个我们俩可以玩的文字小游戏，你先开局。">星寂想和你玩</button>
+              <button class="sc-memory-btn" data-game-prompt="星寂，和我翻翻以前的游戏回忆，聊聊那些有趣的瞬间。">翻翻游戏回忆</button>
+            </div>
+            <div class="sc-game-form" id="sc-game-form" style="display:none">
+              <label>游戏名称<input id="sc-game-name" maxlength="80" placeholder="例如：杯杯倒满"></label>
+              <label>平台 / 设备<input id="sc-game-platform" maxlength="60" placeholder="例如：PC / 手机 / Switch"></label>
+              <label>当前进度<input id="sc-game-progress" maxlength="100" placeholder="例如：Day 7 / 主线第 X 章"></label>
+              <label>游玩状态<input id="sc-game-status" maxlength="40" placeholder="例如：正在玩 / 暂停 / 已通关"></label>
+              <label>你的角色 / 玩法<input id="sc-game-role" maxlength="120" placeholder="例如：海狸，负责接单"></label>
+              <label>同玩的人 / 对方角色<input id="sc-game-partner" maxlength="120" placeholder="例如：朋友，狐狸角色"></label>
+              <label class="wide">当前目标、偏好或卡点<textarea id="sc-game-goal" placeholder="接下来想挑战什么？喜欢怎样玩？卡在哪里？"></textarea></label>
+              <label class="wide">值得记住的游戏故事<textarea id="sc-game-story" placeholder="有趣的瞬间、一起玩的经历、重要剧情……"></textarea></label>
+              <div class="wide sc-game-actions"><button class="sc-memory-btn" id="sc-game-cancel" type="button">取消</button><button class="sc-memory-btn primary" id="sc-game-save" type="button">保存游戏存档</button></div>
+            </div>
+            <div class="sc-game-list" id="sc-game-list"></div>
+          </section>
+          <div class="sc-memory-help"><b>不知道该写什么？</b><p>点上面的入口后，每个栏目都会给你例子。也可以先随手写，再慢慢整理。</p></div>
+          <div class="sc-memory-toolbar">
+            <input id="sc-memory-search" type="search" placeholder="搜索已有记忆…">
+            <button class="sc-memory-btn" id="sc-memory-browse" type="button">查看全部记忆</button>
+            <button class="sc-memory-btn" id="sc-memory-export" type="button">导出备份</button>
+            <button class="sc-memory-btn" id="sc-memory-copy" type="button">生成接力包</button>
+          </div>
+          <div id="sc-memory-list"></div>
+        </section>
+        <section id="sc-memory-editor" style="display:none">
+          <button class="sc-memory-back" id="sc-memory-back" type="button">← 返回工作室</button>
+          <div class="sc-memory-editor-heading"><strong id="sc-memory-editor-title">新增记忆</strong><span id="sc-memory-editor-guide">按照提示填写即可。</span></div>
+          <div class="sc-memory-form" id="sc-memory-form">
+            <label>这条记忆叫什么？<input id="sc-memory-title" placeholder="例如：聊天时不要过度分析我" maxlength="80"></label>
+            <label>放在哪个分类？<select id="sc-memory-category"><option>共同约定</option><option>项目档案</option><option>重要片段</option><option>进度接力</option><option>偏好与设定</option><option>其他</option></select></label>
+            <label>当前状态<select id="sc-memory-status"><option>已确认</option><option>待确认</option><option>已过期</option></select></label>
+            <label>标签（选填）<input id="sc-memory-tags" placeholder="例如：交流、长期、草莓云朵"></label>
+            <div class="sc-memory-instructions wide" id="sc-memory-instructions"></div>
+            <label class="wide">具体内容<textarea id="sc-memory-content" placeholder="写下你希望未来的聊天窗口也能知道的内容…"></textarea></label>
+            <label class="wide">来源备注（选填）<input id="sc-memory-source" placeholder="例如：2026年12月18日讨论确认 / 某项目版本决定"></label>
+            <div class="wide sc-memory-editor-actions"><button class="sc-memory-btn" id="sc-memory-cancel" type="button">取消</button><button class="sc-memory-btn primary" id="sc-memory-save" type="button">保存这条记忆</button></div>
+          </div>
+        </section>
+      </div>`;
+
+    document.body.append(profile, modal, memoryModal);
+
+    // 星莓空间：独立数据域，不读写 strawberry-cloud-v16。
+    const SPACE_DB = 'strawberry-cloud-space-db-v1';
+    const SPACE_KEY = 'current';
+    const spaceSeed = {version:1,lastIdentity:'寻迟',posts:[],pending:[],backups:[]};
+    const spaceClone = value => JSON.parse(JSON.stringify(value));
+    const spaceEscape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    let spaceData = spaceClone(spaceSeed), spaceDB = null, spaceTab = 'feed', spaceFilter = '全部', spaceExpanded = new Set(), spaceTextExpanded = new Set(), spaceReplyForms = new Set(), spaceRepliesExpanded = new Set(), nextPostAuthor = null;
+    const openSpaceDB = () => new Promise((resolve,reject) => {
+      if (!('indexedDB' in window)) return reject(new Error('IndexedDB unavailable'));
+      const req = indexedDB.open(SPACE_DB,1);
+      req.onupgradeneeded = () => { const db=req.result; if(!db.objectStoreNames.contains('records')) db.createObjectStore('records'); };
+      req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
+    });
+    const dbGet = key => new Promise((resolve,reject) => { const tx=spaceDB.transaction('records','readonly'); const q=tx.objectStore('records').get(key); q.onsuccess=()=>resolve(q.result); q.onerror=()=>reject(q.error); });
+    const dbPut = (key,value) => new Promise((resolve,reject) => { const tx=spaceDB.transaction('records','readwrite'); tx.objectStore('records').put(value,key); tx.oncomplete=()=>resolve(); tx.onerror=()=>reject(tx.error); });
+    const dbKeys = () => new Promise((resolve,reject) => { const tx=spaceDB.transaction('records','readonly'); const q=tx.objectStore('records').getAllKeys(); q.onsuccess=()=>resolve(q.result||[]); q.onerror=()=>reject(q.error); });
+    const dbDelete = key => new Promise((resolve,reject) => { const tx=spaceDB.transaction('records','readwrite'); tx.objectStore('records').delete(key); tx.oncomplete=()=>resolve(); tx.onerror=()=>reject(tx.error); });
+    async function loadSpace(){
+      try { spaceDB=await openSpaceDB(); const saved=await dbGet(SPACE_KEY); if(saved&&saved.version===1) spaceData={...spaceClone(spaceSeed),...saved}; }
+      catch(e){ try { const saved=await GM_getValue('strawberry-cloud-space-v1',null); if(saved&&saved.version===1) spaceData={...spaceClone(spaceSeed),...saved}; } catch(_) { console.warn('[Strawberry Cloud] space storage unavailable',e); } }
+      spaceData.posts=Array.isArray(spaceData.posts)?spaceData.posts:[]; spaceData.pending=Array.isArray(spaceData.pending)?spaceData.pending:[]; spaceData.posts.forEach(p=>{p.comments=Array.isArray(p.comments)?p.comments:[];p.comments.forEach(c=>{const flat=[];const walk=(items)=>{(Array.isArray(items)?items:[]).forEach(r=>{flat.push({...r,replies:[]});walk(r.replies);});};walk(c.replies);c.replies=flat;});});
+    }
+    async function saveSpace(){
+      const snapshot=spaceClone(spaceData); snapshot.updatedAt=new Date().toISOString(); delete snapshot.backups;
+      try { if(spaceDB) await dbPut(SPACE_KEY,snapshot); else await GM_setValue('strawberry-cloud-space-v1',snapshot); }
+      catch(e){ console.error('[Strawberry Cloud] space save failed',e); alert('星莓空间保存失败，可能是浏览器存储空间不足。请先导出备份。'); throw e; }
+      // 自动快照独立存放，避免把图片重复嵌套进主数据；保留最近 8 份完整快照。
+      try {
+        const backupKey=`backup-${Date.now()}-${Math.random().toString(36).slice(2,6)}`;
+        if(spaceDB){ await dbPut(backupKey,snapshot); const keys=(await dbKeys()).filter(k=>String(k).startsWith('backup-')).sort().reverse(); for(const key of keys.slice(8)) await dbDelete(key); }
+        else await GM_setValue('strawberry-cloud-space-backup-latest',snapshot);
+      } catch(e){ console.warn('[Strawberry Cloud] auto-backup skipped',e); }
+      spaceData.updatedAt=snapshot.updatedAt;
+    }
+    const spaceTime = iso => { const d=new Date(iso); return Number.isNaN(d.getTime())?'时间未知':d.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}); };
+    const spaceClock = iso => { const d=new Date(iso); return Number.isNaN(d.getTime())?'--:--':d.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}); };
+    const spaceIdentity = name => name==='星寂' ? {name:'星寂',id:'xingji',avatar:data.avatar||'',fallback:'星'} : {name:'寻迟',id:'xunchi',avatar:data.userAvatar||'',fallback:'寻'};
+    function spaceAvatar(name){const a=spaceIdentity(name);return `<span class="ss-avatar">${a.avatar?`<img src="${a.avatar}" alt="">`:a.fallback}</span>`;}
+    async function spaceImage(file){ if(!file||!file.type.startsWith('image/')) throw new Error('请选择图片文件。'); if(file.size>15*1024*1024) throw new Error('单张图片不能超过 15MB。'); return new Promise((resolve,reject)=>{const r=new FileReader();r.onerror=()=>reject(new Error('图片读取失败'));r.onload=()=>{const im=new Image();im.onerror=()=>reject(new Error('图片无法解码'));im.onload=()=>{const max=1440,scale=Math.min(1,max/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(im.width*scale));c.height=Math.max(1,Math.round(im.height*scale));c.getContext('2d').drawImage(im,0,0,c.width,c.height);resolve(c.toDataURL('image/jpeg',.84));};im.src=r.result;};r.readAsDataURL(file);}); }
+    const space = document.createElement('section'); space.id='sc-space';
+    space.innerHTML=`<header class="ss-top"><div class="ss-brand"><strong>✦ 星莓空间</strong><small>STRAWBERRY CLOUD · PRIVATE MOMENTS</small></div><button class="ss-close" id="ss-close">关闭 ×</button></header><nav class="ss-nav"><button class="ss-tab active" data-tab="feed">动态</button><button class="ss-tab" data-tab="backup">设置与备份</button></nav><main class="ss-main"><div class="ss-inner" id="ss-view"></div></main><div id="ss-lightbox"><button id="ss-lightbox-close">×</button><img alt="动态图片预览"></div>`;
+    document.body.append(space);
+    const ss=id=>space.querySelector('#'+id), ssView=()=>ss('ss-view');
+    function spaceSwitch(tab){spaceTab=tab;space.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));renderSpace();}
+    function spacePostCard(post){
+      const comments=Array.isArray(post.comments)?post.comments:[]; const expanded=spaceExpanded.has(post.id);
+      const longText=String(post.text||'').length>260; const textExpanded=spaceTextExpanded.has(post.id);
+      const renderReply=(r,c)=>`<div class="ss-comment ss-reply"><div class="ss-comment-meta"><b>${spaceEscape(r.author)}</b> · ${spaceClock(r.createdAt)}</div><div class="ss-comment-body">${spaceEscape(r.text)}</div><button class="ss-link" data-ask-reply="${spaceEscape(post.id)}" data-parent="${spaceEscape(c.id)}" data-reply-id="${spaceEscape(r.id)}">✨</button></div>`;
+      const renderComment=c=>{const replies=Array.isArray(c.replies)?c.replies:[],showAll=spaceRepliesExpanded.has(c.id),visible=replies.length>3&&!showAll?replies.slice(0,3):replies;return `<div class="ss-comment"><div class="ss-comment-meta"><b>${spaceEscape(c.author)}</b> · ${spaceClock(c.createdAt)}</div><div class="ss-comment-body">${spaceEscape(c.text)}</div><div class="ss-comment-actions"><button class="ss-link" data-reply-toggle="${spaceEscape(post.id)}" data-parent="${spaceEscape(c.id)}">回复</button><button class="ss-link" data-ask-comment="${spaceEscape(post.id)}" data-comment-id="${spaceEscape(c.id)}">✨</button></div>${replies.length?`<div class="ss-replies">${visible.map(r=>renderReply(r,c)).join('')}${replies.length>3?`<button class="ss-link" data-replies-toggle="${spaceEscape(c.id)}">${showAll?'收起回复':`展开其余 ${replies.length-3} 条回复`}</button>`:''}</div>`:''}${spaceReplyForms.has(c.id)?`<form class="ss-reply-form" data-reply-form="${spaceEscape(post.id)}" data-parent="${spaceEscape(c.id)}"><select name="author" aria-label="回复身份"><option selected>寻迟</option><option>星寂</option></select><input name="text" maxlength="2000" placeholder="回复 ${spaceEscape(c.author)}……" required><button class="ss-btn primary">发送</button></form>`:''}</div>`;};
+      return `<article class="ss-post" data-post="${spaceEscape(post.id)}"><div class="ss-post-head">${spaceAvatar(post.author)}<div class="ss-author"><strong>${spaceEscape(post.author)} <span class="ss-hint">@${spaceIdentity(post.author).id}</span></strong><small>${spaceTime(post.createdAt)}</small></div>${post.pinned?'<span class="ss-pin">置顶 ✦</span>':''}</div><div class="ss-content${longText&&!textExpanded?' is-collapsed':''}">${spaceEscape(post.text)}</div>${longText?`<button class="ss-content-toggle" data-text-toggle="${spaceEscape(post.id)}">${textExpanded?'收起':'展开全文'}</button>`:''}${post.images?.length?`<div class="ss-images">${post.images.map((src,i)=>`<button data-image="${spaceEscape(post.id)}" data-index="${i}" aria-label="查看图片"><img src="${src}" alt="动态图片 ${i+1}" loading="lazy"></button>`).join('')}</div>`:''}<div class="ss-post-actions"><button class="ss-link" data-comment-toggle="${spaceEscape(post.id)}">评论 · ${comments.length}</button><button class="ss-link" data-pin="${spaceEscape(post.id)}">${post.pinned?'取消置顶':'置顶'}</button><button class="ss-link" data-delete-post="${spaceEscape(post.id)}">删除</button><button class="ss-link ss-comment-command" data-ask-post="${spaceEscape(post.id)}">✨</button></div>${expanded?`<section class="ss-comments">${comments.length?comments.map(c=>renderComment(c)).join(''):'<div class="ss-hint">还没有评论。</div>'}<form class="ss-comment-form" data-comment-form="${spaceEscape(post.id)}"><select name="author" aria-label="评论身份"><option selected>星寂</option><option>寻迟</option></select><input name="text" maxlength="2000" placeholder="留下评论……" required><button class="ss-btn primary">发送</button></form></section>`:''}</article>`;
+    }
+    function renderFeed(){
+      const posts=spaceData.posts.filter(p=>(spaceFilter==='全部'||p.author===spaceFilter)&&(!spaceFilterDate||String(p.createdAt||'').slice(0,10)===spaceFilterDate)).slice().sort((a,b)=>Number(Boolean(b.pinned))-Number(Boolean(a.pinned))||new Date(b.createdAt)-new Date(a.createdAt));
+      const dates=[...new Set(spaceData.posts.map(p=>String(p.createdAt||'').slice(0,10)).filter(Boolean))].sort().reverse();
+      ssView().innerHTML=`<details class="ss-compose ss-compose-fold"><summary>＋ 留下一条动态 <span>文字、图片，或把星寂刚写好的内容放进来</span></summary><form id="ss-post-form" class="ss-compose-feed"><div class="ss-compose-main"><select id="ss-author" aria-label="发布身份"><option value="寻迟">寻迟</option><option value="星寂">星寂</option></select><textarea id="ss-text" maxlength="10000" rows="1" placeholder="此刻想留下什么？" aria-label="动态内容"></textarea></div><div class="ss-compose-tools"><div class="ss-compose-tools-left"><label class="ss-image-pick">＋ 添加图片<input id="ss-images" type="file" accept="image/*" multiple></label><button class="ss-image-pick" id="ss-clipboard-fill" type="button">从剪贴板填入</button><span class="ss-compose-image-info" id="ss-image-count"></span></div><button class="ss-btn primary">发布</button></div><div class="ss-compose-preview" id="ss-image-expand"></div></form></details><div class="ss-toolbar"><select id="ss-filter"><option>全部</option><option>寻迟</option><option>星寂</option></select><select id="ss-date"><option value="">全部日期</option>${dates.map(d=>`<option value="${d}">${d}</option>`).join('')}</select></div><section class="ss-feed">${posts.length?posts.map(spacePostCard).join(''):'<div class="ss-empty">这里还空着。第一条动态，等你们来写。💙</div>'}</section>`;
+      ss('ss-author').value=nextPostAuthor||spaceData.lastIdentity||'寻迟'; if(nextPostAuthor){spaceData.lastIdentity=nextPostAuthor;nextPostAuthor=null;} ss('ss-filter').value=spaceFilter; ss('ss-author').addEventListener('change',async e=>{spaceData.lastIdentity=e.target.value;await saveSpace();});
+      ss('ss-images').addEventListener('change',e=>{const files=[...e.target.files];ss('ss-image-count').textContent=files.length?`${files.length} 张图片已选`:'';const preview=ss('ss-image-expand');preview.replaceChildren();files.forEach(file=>{const img=document.createElement('img');img.alt=file.name;img.src=URL.createObjectURL(file);preview.append(img);});});
+      ss('ss-clipboard-fill').addEventListener('click',async()=>{try{const value=await navigator.clipboard.readText();if(!value.trim())throw new Error('剪贴板里没有文字。');ss('ss-text').value=value.trim();ss('ss-text').dispatchEvent(new Event('input',{bubbles:true}));ss('ss-text').focus();}catch(e){alert('这个浏览器不让脚本直接读取剪贴板。请先复制星寂的回复，再在正文框里长按选择「粘贴」。');ss('ss-text').focus();}});
+      ss('ss-text').addEventListener('input',e=>{e.target.style.height='38px';e.target.style.height=Math.min(110,e.target.scrollHeight)+'px';});
+      ss('ss-filter').addEventListener('change',e=>{spaceFilter=e.target.value;renderFeed();});
+      ss('ss-date').addEventListener('change',e=>{const d=e.target.value;spaceFilterDate=d;renderFeed();});
+      if(spaceFilterDate){const d=ss('ss-date');if(d)d.value=spaceFilterDate;}
+      ss('ss-post-form').addEventListener('submit',async e=>{e.preventDefault();const author=ss('ss-author').value,text=ss('ss-text').value.trim(),files=[...ss('ss-images').files];if(!text&&!files.length){alert('写点文字或添加图片再发布吧。');return;}try{const images=[];for(const f of files)images.push(await spaceImage(f));spaceData.lastIdentity=author;spaceData.posts.unshift({id:`post-${Date.now()}-${Math.random().toString(36).slice(2,7)}`,author,createdAt:new Date().toISOString(),text,images,pinned:false,comments:[]});await saveSpace();renderFeed();}catch(err){alert(err.message||'发布失败');}});
+      ssView().querySelectorAll('[data-ask-post]').forEach(b=>b.addEventListener('click',()=>{const p=spaceData.posts.find(x=>x.id===b.dataset.askPost);if(!p)return;insertPrompt(`星寂，请参与这条星莓空间动态的互动。请结合内容自然回应，可以评论、补充、吐槽或提出一个真诚的问题，不要替作者编造感受。
+作者：${p.author}
+动态：${p.text||'（无文字正文）'}`);}));
+      ssView().querySelectorAll('[data-ask-comment]').forEach(b=>b.addEventListener('click',()=>{const p=spaceData.posts.find(x=>x.id===b.dataset.askComment),c=p?.comments?.find(x=>x.id===b.dataset.commentId);if(!p||!c)return;insertPrompt(`星寂，请回应星莓空间这条动态下的评论。请针对评论本身自然接话，不要只复述。
+动态：${p.text||'（无文字正文）'}
+评论作者：${c.author}
+评论内容：${c.text}`);}));
+      ssView().querySelectorAll('[data-ask-reply]').forEach(b=>b.addEventListener('click',()=>{const p=spaceData.posts.find(x=>x.id===b.dataset.askReply),c=p?.comments?.find(x=>x.id===b.dataset.parent),r=c?.replies?.find(x=>x.id===b.dataset.replyId);if(!p||!c||!r)return;insertPrompt(`星寂，请回应星莓空间动态评论下面的这条回复。请接着上下文自然说话。
+动态：${p.text||'（无文字正文）'}
+原评论（${c.author}）：${c.text}
+回复（${r.author}）：${r.text}`);}));
+      ssView().querySelectorAll('[data-text-toggle]').forEach(b=>b.addEventListener('click',()=>{const id=b.dataset.textToggle;spaceTextExpanded.has(id)?spaceTextExpanded.delete(id):spaceTextExpanded.add(id);renderFeed();}));
+      ssView().querySelectorAll('[data-reply-toggle]').forEach(b=>b.addEventListener('click',()=>{const id=b.dataset.parent;spaceReplyForms.has(id)?spaceReplyForms.delete(id):spaceReplyForms.add(id);renderFeed();}));
+      ssView().querySelectorAll('[data-replies-toggle]').forEach(b=>b.addEventListener('click',()=>{const id=b.dataset.repliesToggle;spaceRepliesExpanded.has(id)?spaceRepliesExpanded.delete(id):spaceRepliesExpanded.add(id);renderFeed();}));
+      ssView().querySelectorAll('[data-reply-form]').forEach(form=>form.addEventListener('submit',async e=>{e.preventDefault();const fd=new FormData(form),text=String(fd.get('text')||'').trim(),p=spaceData.posts.find(x=>x.id===form.dataset.replyForm),parent=p?.comments?.find(x=>x.id===form.dataset.parent);if(!text||!p||!parent)return;parent.replies=Array.isArray(parent.replies)?parent.replies:[];parent.replies.push({id:`r-${Date.now()}-${Math.random().toString(36).slice(2,6)}`,author:fd.get('author')||'寻迟',createdAt:new Date().toISOString(),text,replies:[]});spaceReplyForms.delete(parent.id);await saveSpace();spaceExpanded.add(p.id);renderFeed();}));
+      ssView().querySelectorAll('[data-comment-toggle]').forEach(b=>b.addEventListener('click',()=>{const id=b.dataset.commentToggle;spaceExpanded.has(id)?spaceExpanded.delete(id):spaceExpanded.add(id);renderFeed();}));
+      ssView().querySelectorAll('[data-pin]').forEach(b=>b.addEventListener('click',async()=>{const p=spaceData.posts.find(x=>x.id===b.dataset.pin);if(p){p.pinned=!p.pinned;await saveSpace();renderFeed();}}));
+      ssView().querySelectorAll('[data-delete-post]').forEach(b=>b.addEventListener('click',async()=>{const p=spaceData.posts.find(x=>x.id===b.dataset.deletePost);if(!p||!confirm('删除这条动态？它下面的全部评论和回复也会一起删除。'))return;spaceData.posts=spaceData.posts.filter(x=>x.id!==p.id);await saveSpace();renderFeed();}));
+      ssView().querySelectorAll('[data-comment-form]').forEach(form=>form.addEventListener('submit',async e=>{e.preventDefault();const text=new FormData(form).get('text').trim();if(!text)return;const p=spaceData.posts.find(x=>x.id===form.dataset.commentForm);if(!p)return;const author=new FormData(form).get('author')||'星寂';p.comments.push({id:`c-${Date.now()}-${Math.random().toString(36).slice(2,6)}`,author,createdAt:new Date().toISOString(),text,replies:[]});await saveSpace();spaceExpanded.add(p.id);renderFeed();}));
+      ssView().querySelectorAll('[data-image]').forEach(b=>b.addEventListener('click',()=>{const p=spaceData.posts.find(x=>x.id===b.dataset.image),src=p?.images?.[Number(b.dataset.index)];if(src){ss('ss-lightbox-close');const box=ss('ss-lightbox');box.querySelector('img').src=src;box.classList.add('open');}}));
+    }
+    let spaceFilterDate='';
+    function findComment(list,id){for(const c of list||[]){if(c.id===id)return c;const found=findComment(c.replies,id);if(found)return found;}return null;}
+    function renderBackup(){ssView().innerHTML=`<section class="ss-panel"><h2 style="margin:0 0 8px;color:#315d99;font-size:15px">空间数据管理</h2><p class="ss-hint">星莓空间使用独立数据库，与草莓云朵资料、记忆工作室分开保存。自动快照最多保留 8 份；图片随数据一并保存。</p><div class="ss-toolbar"><button class="ss-btn primary" id="ss-export">导出 JSON 备份</button><label class="ss-btn" for="ss-import-file">选择备份恢复</label><input id="ss-import-file" type="file" accept="application/json,.json" hidden></div><div id="ss-restore-preview" class="ss-hint"></div></section><section class="ss-panel"><h2 style="margin:0 0 8px;color:#315d99;font-size:14px">当前空间概况</h2><p class="ss-hint">动态 ${spaceData.posts.length} 条 · 评论与回复随动态保存。</p><p class="ss-hint">最后保存：${spaceData.updatedAt?spaceTime(spaceData.updatedAt):'尚未保存'}</p></section>`;
+      ss('ss-export').addEventListener('click',()=>{const blob=new Blob([JSON.stringify({...spaceData,version:1,format:'Strawberry Cloud Starberry Space',exportedAt:new Date().toISOString()},null,2)],{type:'application/json'});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Strawberry_Cloud_Starberry_Space_Backup.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+      ss('ss-import-file').addEventListener('change',async e=>{const file=e.target.files?.[0];if(!file)return;try{const parsed=JSON.parse(await file.text());if(parsed.format!=='Strawberry Cloud Starberry Space'||parsed.version!==1||!Array.isArray(parsed.posts)||!Array.isArray(parsed.pending))throw new Error('文件格式或版本不匹配');const preview=ss('ss-restore-preview');preview.innerHTML=`<p>备份预览：${parsed.posts.length} 条动态，${parsed.pending.length} 条待发布内容。恢复将覆盖当前星莓空间数据。</p><button class="ss-btn primary" id="ss-confirm-restore">确认覆盖恢复</button> <button class="ss-btn" id="ss-cancel-restore">取消</button>`;ss('ss-cancel-restore').onclick=()=>{preview.textContent='已取消恢复。';};ss('ss-confirm-restore').onclick=async()=>{if(!confirm('确定覆盖当前星莓空间？建议先导出当前数据。'))return;spaceData={...spaceClone(spaceSeed),...parsed}; delete spaceData.backups;await saveSpace();renderBackup();alert('星莓空间恢复完成。');};}catch(err){alert('无法读取备份：'+err.message);}});
+    }
+    function renderSpace(){if(spaceTab==='feed')renderFeed();else renderBackup();}
+    ss('ss-close').addEventListener('click',()=>space.classList.remove('sc-open'));
+    space.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>spaceSwitch(b.dataset.tab)));
+    ss('ss-lightbox-close').addEventListener('click',()=>ss('ss-lightbox').classList.remove('open'));
+    ss('ss-lightbox').addEventListener('click',e=>{if(e.target===ss('ss-lightbox'))ss('ss-lightbox').classList.remove('open');});
+    profile.querySelector('#sc-space-open').addEventListener('click',async()=>{await loadSpace();space.classList.add('sc-open');spaceSwitch('feed');});
+
+    const $ = id => document.getElementById(id);
+    const applyProfileCollapsed = collapsed => {
+      profile.classList.toggle('sc-collapsed', Boolean(collapsed));
+      const toggle = $('sc-profile-toggle');
+      toggle.setAttribute('aria-expanded', String(!collapsed));
+      toggle.setAttribute('aria-label', collapsed ? '展开资料卡' : '收起资料卡');
+      toggle.title = collapsed ? '展开资料卡' : '收起资料卡';
+    };
+    applyProfileCollapsed(Boolean(data.profileCollapsed));
+    $('sc-profile-toggle').addEventListener('click', async () => {
+      data.profileCollapsed = !profile.classList.contains('sc-collapsed');
+      applyProfileCollapsed(data.profileCollapsed);
+      await saveData(data);
+    });
+
+    function updateClock() {
+      const now = new Date();
+      $('sc-profile-time').textContent =
+        `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      $('sc-profile-date').textContent =
+        `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`;
+    }
+
+    updateClock();
+    setInterval(updateClock, 30000);
+
+    // 让桌面资料卡跟随聊天主区域顶部定位，不遮住 ChatGPT 原生顶部导航。
+    // 手机端用 CSS 固定位置，不需要 JS 定位，也不挂 MutationObserver（省电、不卡）。
+    let positionFrame = 0;
+
+    function positionProfile() {
+      if (isMobile()) return;
+      if (positionFrame) cancelAnimationFrame(positionFrame);
+      positionFrame = requestAnimationFrame(() => {
+        positionFrame = 0;
+        if (isMobile()) { profile.style.top = ''; return; }
+
+        const main = document.querySelector('main');
+        if (!main) return;
+
+        const rect = main.getBoundingClientRect();
+        const top = Math.max(72, Math.round(rect.top + 12));
+        profile.style.top = `${top}px`;
+      });
+    }
+
+    positionProfile();
+    window.addEventListener('resize', () => {
+      if (isMobile()) profile.style.top = '';
+      positionProfile();
+    }, { passive: true });
+    window.addEventListener('scroll', positionProfile, { passive: true });
+
+    if (!isMobile()) {
+      const observer = new MutationObserver(() => {
+        if (isMobile() || !document.querySelector('main')) return;
+        positionProfile();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
+
+    const bubbleStyle = document.createElement('style');
+    bubbleStyle.id = 'sc-bubble-live-style';
+    document.head.appendChild(bubbleStyle);
+
+    const bubbleDefaults = {
+      assistant: { shape: 'soft', fill: '#FCE8F0', border: '#F3D0DE', text: '#462132', shadow: true },
+      user: { shape: 'round', fill: '#F3C5D7', border: '#EBC3D3', text: '#462132', shadow: true }
+    };
+    const getBubbleSettings = () => ({
+      assistant: { ...bubbleDefaults.assistant, ...(data.bubbleSettings?.assistant || {}) },
+      user: { ...bubbleDefaults.user, ...(data.bubbleSettings?.user || {}) }
+    });
+    const bubbleRadius = shape => ({
+      soft: '25px 25px 25px 11px', round: '22px', cloud: '38% 30% 34% 32% / 42% 38% 35% 36%', ticket: '12px 20px 12px 20px'
+    }[shape] || '22px');
+    function bubbleCss(side, cfg) {
+      const isUser = side === 'user';
+      const selector = isUser
+        ? '.bg-user-message.text-user-message, [data-message-author-role="user"] .bg-user-message.text-user-message, .sc-user-bubble'
+        : '.relative.TFj9W2Xc .RT35wFHW.otVsrF7c > p, [data-message-author-role="assistant"] .markdown > p, [data-message-author-role="assistant"] .RT35wFHW.otVsrF7c > p, .sc-bot-p';
+      const radius = bubbleRadius(cfg.shape);
+      const clip = cfg.shape === 'cat' ? 'clip-path:polygon(10% 19%,24% 19%,30% 0,43% 18%,57% 18%,70% 0,76% 19%,90% 19%,100% 44%,96% 83%,82% 100%,18% 100%,4% 83%,0 44%);' : '';
+      const shadow = cfg.shadow ? '0 3px 10px rgba(85,45,66,.13)' : 'none';
+      const background = isUser ? cfg.fill : `linear-gradient(145deg, #FFFFFF 0%, ${cfg.fill} 100%)`;
+      return `${selector}{background:${background}!important;color:${cfg.text}!important;border:1.5px solid ${cfg.border}!important;border-radius:${radius}!important;box-shadow:${shadow}!important;${clip}}
+${selector} *{color:inherit!important}`;
+    }
+    function applyBubbleSettings(settings = getBubbleSettings()) {
+      bubbleStyle.textContent = bubbleCss('assistant', settings.assistant) + '\n' + bubbleCss('user', settings.user);
+      const asPreview = $('sc-as-preview'), usPreview = $('sc-us-preview');
+      if (asPreview) Object.assign(asPreview.style, { background: `linear-gradient(145deg,#fff 0%,${settings.assistant.fill} 100%)`, color: settings.assistant.text, border: `1.5px solid ${settings.assistant.border}`, borderRadius: bubbleRadius(settings.assistant.shape), boxShadow: settings.assistant.shadow ? '0 3px 10px rgba(85,45,66,.13)' : 'none', clipPath: settings.assistant.shape === 'cat' ? 'polygon(10% 19%,24% 19%,30% 0,43% 18%,57% 18%,70% 0,76% 19%,90% 19%,100% 44%,96% 83%,82% 100%,18% 100%,4% 83%,0 44%)' : 'none' });
+      if (usPreview) Object.assign(usPreview.style, { background: settings.user.fill, color: settings.user.text, border: `1.5px solid ${settings.user.border}`, borderRadius: bubbleRadius(settings.user.shape), boxShadow: settings.user.shadow ? '0 3px 10px rgba(85,45,66,.13)' : 'none', clipPath: settings.user.shape === 'cat' ? 'polygon(10% 19%,24% 19%,30% 0,43% 18%,57% 18%,70% 0,76% 19%,90% 19%,100% 44%,96% 83%,82% 100%,18% 100%,4% 83%,0 44%)' : 'none' });
+    }
+    function readBubbleControls() {
+      return {
+        assistant: { shape: $('sc-as-shape').value, fill: $('sc-as-fill').value, border: $('sc-as-border').value, text: $('sc-as-text').value, shadow: $('sc-as-shadow').checked },
+        user: { shape: $('sc-us-shape').value, fill: $('sc-us-fill').value, border: $('sc-us-border').value, text: $('sc-us-text').value, shadow: $('sc-us-shadow').checked }
+      };
+    }
+    function fillBubbleControls(settings) {
+      for (const [key, prefix] of [['assistant','as'],['user','us']]) {
+        const cfg = settings[key];
+        $(`sc-${prefix}-shape`).value = cfg.shape;
+        $(`sc-${prefix}-fill`).value = cfg.fill;
+        $(`sc-${prefix}-border`).value = cfg.border;
+        $(`sc-${prefix}-text`).value = cfg.text;
+        $(`sc-${prefix}-shadow`).checked = !!cfg.shadow;
+      }
+      applyBubbleSettings(settings);
+    }
+    for (const id of ['sc-as-shape','sc-as-fill','sc-as-border','sc-as-text','sc-as-shadow','sc-us-shape','sc-us-fill','sc-us-border','sc-us-text','sc-us-shadow']) {
+      // 控件在设置面板挂载后存在；事件绑定只负责即时预览，不提前写入存储。
+      $(id).addEventListener('input', () => applyBubbleSettings(readBubbleControls()));
+      $(id).addEventListener('change', () => applyBubbleSettings(readBubbleControls()));
+    }
+
+    function render() {
+      $('sc-profile-name').textContent = data.name;
+      $('sc-profile-signature').textContent = data.signature;
+      $('sc-profile-avatar').src = data.avatar || defaultAssistantAvatar;
+
+      document.documentElement.style.setProperty(
+        '--sc-assistant-avatar',
+        `url("${data.avatar || defaultAssistantAvatar}")`
+      );
+
+      document.documentElement.style.setProperty(
+        '--sc-user-avatar',
+        `url("${data.userAvatar || defaultUserAvatar}")`
+      );
+      applyBubbleSettings();
+    }
+
+    function openSettings() {
+      $('sc-name-input').value = data.name;
+      $('sc-signature-input').value = data.signature;
+      $('sc-avatar-preview').src = data.avatar || defaultAssistantAvatar;
+      $('sc-user-preview').src = data.userAvatar || defaultUserAvatar;
+      $('sc-avatar-file').value = '';
+      $('sc-user-file').value = '';
+      fillBubbleControls(getBubbleSettings());
+      modal.classList.add('sc-visible');
+    }
+
+    $('sc-open-settings').addEventListener('click', openSettings);
+
+    $('sc-close').addEventListener('click', () => {
+      applyBubbleSettings();
+      modal.classList.remove('sc-visible');
+    });
+
+    modal.addEventListener('click', event => {
+      if (event.target === modal) { applyBubbleSettings(); modal.classList.remove('sc-visible'); }
+    });
+
+    $('sc-avatar-file').addEventListener('change', async event => {
+      const file = event.target.files[0];
+      if (!file) return;
+      try {
+        $('sc-avatar-preview').src = await imageData(file);
+      } catch (error) {
+        alert(error.message);
+      }
+    });
+
+    $('sc-user-file').addEventListener('change', async event => {
+      const file = event.target.files[0];
+      if (!file) return;
+      try {
+        $('sc-user-preview').src = await imageData(file);
+      } catch (error) {
+        alert(error.message);
+      }
+    });
+
+    $('sc-save').addEventListener('click', async () => {
+      const button = $('sc-save');
+      button.disabled = true;
+      button.textContent = '保存中…';
+
+      try {
+        data.name = $('sc-name-input').value.trim() || DEFAULTS.name;
+        data.signature = $('sc-signature-input').value.trim() || DEFAULTS.signature;
+
+        const assistantPreview = $('sc-avatar-preview').src;
+        const userPreview = $('sc-user-preview').src;
+
+        data.avatar = assistantPreview.startsWith('data:image/') ? assistantPreview : '';
+        data.userAvatar = userPreview.startsWith('data:image/') ? userPreview : '';
+        data.bubbleSettings = readBubbleControls();
+
+        await saveData(data);
+        render();
+        modal.classList.remove('sc-visible');
+        alert('草莓云朵设置已保存！🍓');
+      } catch (error) {
+        alert('保存失败：' + error.message);
+      } finally {
+        button.disabled = false;
+        button.textContent = '保存设置';
+      }
+    });
+
+    // 快捷互动只把文字填入输入框，不会擅自发送。
+    const interactionSection = $('sc-interactions');
+    interactionSection.classList.remove('sc-expanded');
+    data.interactionsExpanded = false;
+    $('sc-interaction-toggle').addEventListener('click', async () => {
+      interactionSection.classList.toggle('sc-expanded');
+      data.interactionsExpanded = interactionSection.classList.contains('sc-expanded');
+      $('sc-interaction-arrow').textContent = data.interactionsExpanded ? '⌃' : '⌄';
+      await saveData(data);
+    });
+    function insertPrompt(prompt) {
+      // 手机上资料卡 / 星莓空间会盖住输入框，先让开
+      if (isMobile()) {
+        applyProfileCollapsed(true);
+        space.classList.remove('sc-open');
+      }
+      const composer = document.querySelector('#prompt-textarea') || document.querySelector('[contenteditable="true"].ProseMirror') || document.querySelector('[contenteditable="true"]') || document.querySelector('textarea');
+      if (!composer) { alert('暂时没有找到聊天输入框，请先点一下页面下方的输入区域。'); return; }
+      composer.focus();
+      if (composer.matches('textarea,input')) {
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(composer), 'value')?.set;
+        if (setter) setter.call(composer, prompt); else composer.value = prompt;
+        composer.dispatchEvent(new Event('input', { bubbles:true }));
+      } else {
+        const inserted = document.execCommand('insertText', false, prompt);
+        if (!inserted) composer.textContent = prompt;
+        composer.dispatchEvent(new InputEvent('input', { bubbles:true, inputType:'insertText', data:prompt }));
+      }
+    }
+    profile.querySelectorAll('[data-prompt]').forEach(button => button.addEventListener('click', () => { if(button.dataset.promptAction==='star-post'){nextPostAuthor='星寂';const authorSelect=space?.querySelector('#ss-author');if(authorSelect)authorSelect.value='星寂';} insertPrompt(button.dataset.prompt); }));
+
+    // 记忆工作室：由用户维护；模板只提供填写引导，不会自动写入。
+    let editingMemoryId = null;
+    let activeTemplate = '约定';
+    const records = () => Array.isArray(data.memoryRecords) ? data.memoryRecords : (data.memoryRecords = []);
+    const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+    const templates = {
+      '约定': {title:'新增共同约定',guide:'记录以后聊天时需要持续遵守的事情。',category:'共同约定',titleHint:'例如：聊天时不要过度分析我',contentHint:'可以写：希望我怎么回应？什么方式不舒服？有哪些明确约定？',help:`建议写清楚：
+• 适用什么情境
+• 希望怎样做
+• 有什么需要避免
+例：我表达委屈时，先自然回应，再视情况讨论，不要立刻长篇分析。`},
+      '项目': {title:'建立项目档案',guide:'把项目背景和进度整理好，方便新窗口接手。',category:'项目档案',titleHint:'例如：Strawberry Cloud · 草莓云朵',contentHint:'写下项目目标、已确定的设计、当前进度和下一步。',help:`可以按这个顺序填写：
+• 项目要做什么？
+• 已经确定了哪些决定？
+• 当前版本和完成情况？
+• 还有哪些问题没解决？
+• 下一步准备做什么？`},
+      '片段': {title:'收藏重要片段',guide:'留下值得回看的原话、灵感或对话。',category:'重要片段',titleHint:'例如：关于双星轨道的一段讨论',contentHint:'尽量保留原话；也可以补充它为什么重要。',help:`建议包含：
+• 原文或关键句
+• 当时的聊天主题
+• 为什么想留下它
+• 是否需要保留说话者或日期`},
+      '交接': {title:'记录窗口交接',guide:'把当前聊天进度交给下一个窗口。',category:'进度接力',titleHint:'例如：草莓云朵 v2.2 开发交接',contentHint:'写下现在做到哪里、哪些决定不能丢、下一步是什么。',help:`交接清单：\n• 当前在做什么？\n• 最近确认了什么？\n• 哪些旧决定已被替代？\n• 目前卡在哪里？\n• 下一步从哪里继续？`}
+    };
+    function showMemoryView(view) { $('sc-memory-home').style.display = view === 'home' ? 'block' : 'none'; $('sc-memory-editor').style.display = view === 'editor' ? 'block' : 'none'; }
+    function updateMemoryStats() {
+      const all=records(); $('sc-memory-stats').innerHTML = `<div class="sc-memory-stat"><b>${all.length}</b>全部记忆</div><div class="sc-memory-stat"><b>${all.filter(x=>x.status==='已确认').length}</b>已确认</div><div class="sc-memory-stat"><b>${all.filter(x=>x.status==='待确认').length}</b>待确认</div>`;
+    }
+    function renderMemories() {
+      const query = $('sc-memory-search').value.trim().toLowerCase();
+      const matches = records().filter(item => [item.title,item.content,item.category,(item.tags||[]).join(' '),item.source||''].join(' ').toLowerCase().includes(query));
+      updateMemoryStats();
+      $('sc-memory-list').innerHTML = matches.length ? matches.map(item => `
+        <article class="sc-memory-item" data-memory-id="${escapeHtml(item.id)}">
+          <details class="sc-memory-record"><summary><span class="sc-memory-item-title">${escapeHtml(item.title)}</span><span class="sc-memory-meta">${escapeHtml(item.category)} · ${escapeHtml(item.status)}</span></summary>
+          <div class="sc-memory-content">${escapeHtml(item.content)}</div>
+          <div class="sc-memory-item-head"><span class="sc-memory-meta">${escapeHtml((item.tags||[]).join(' · '))}</span><div class="sc-memory-item-actions"><button class="sc-memory-btn" data-edit="${escapeHtml(item.id)}">编辑</button><button class="sc-memory-btn" data-delete="${escapeHtml(item.id)}">删除</button></div></div>
+          ${item.source ? `<div class="sc-memory-meta">来源：${escapeHtml(item.source)}</div>` : ''}
+          </details>
+        </article>`).join('') : '<div class="sc-empty">还没有匹配的记忆。选上方入口，跟着提示添加就好。🍓</div>';
+      $('sc-memory-list').querySelectorAll('[data-edit]').forEach(btn => btn.addEventListener('click', () => editMemory(btn.dataset.edit)));
+      $('sc-memory-list').querySelectorAll('[data-delete]').forEach(btn => btn.addEventListener('click', () => deleteMemory(btn.dataset.delete)));
+    }
+    function openMemoryEditor(templateName='约定') {
+      activeTemplate=templateName; editingMemoryId=null; const t=templates[templateName]||templates['约定'];
+      $('sc-memory-editor-title').textContent=t.title; $('sc-memory-editor-guide').textContent=t.guide;
+      $('sc-memory-title').value=''; $('sc-memory-category').value=t.category; $('sc-memory-status').value='待确认'; $('sc-memory-tags').value=''; $('sc-memory-content').value=''; $('sc-memory-source').value='';
+      $('sc-memory-title').placeholder=t.titleHint; $('sc-memory-content').placeholder=t.contentHint; $('sc-memory-instructions').textContent=t.help;
+      $('sc-memory-form').style.display='grid'; showMemoryView('editor'); $('sc-memory-title').focus();
+    }
+    function resetMemoryForm() { editingMemoryId=null; $('sc-memory-title').value=''; $('sc-memory-tags').value=''; $('sc-memory-content').value=''; $('sc-memory-source').value=''; }
+    function editMemory(id) {
+      const item=records().find(entry=>entry.id===id); if(!item)return;
+      editingMemoryId=id; const templateName=item.category==='项目档案'?'项目':item.category==='重要片段'?'片段':item.category==='进度接力'?'交接':'约定'; activeTemplate=templateName;
+      const t=templates[templateName]; $('sc-memory-editor-title').textContent='编辑记忆'; $('sc-memory-editor-guide').textContent='修改后保存，会更新这条记忆。'; $('sc-memory-instructions').textContent=t.help;
+      $('sc-memory-title').value=item.title; $('sc-memory-category').value=item.category; $('sc-memory-status').value=item.status; $('sc-memory-tags').value=(item.tags||[]).join(', '); $('sc-memory-content').value=item.content; $('sc-memory-source').value=item.source||''; $('sc-memory-form').style.display='grid'; showMemoryView('editor');
+    }
+    async function deleteMemory(id) {
+      const item=records().find(entry=>entry.id===id); if(!item||!confirm(`确定删除「${item.title}」吗？此操作无法撤销。`))return;
+      data.memoryRecords=records().filter(entry=>entry.id!==id); await saveData(data); renderMemories();
+    }
+    $('sc-memory-open').addEventListener('click',()=>{memoryModal.classList.add('sc-visible');showMemoryView('home');renderMemories();});
+    $('sc-memory-close').addEventListener('click',()=>memoryModal.classList.remove('sc-visible'));
+    memoryModal.addEventListener('click',event=>{if(event.target===memoryModal)memoryModal.classList.remove('sc-visible');});
+    memoryModal.querySelectorAll('[data-template]').forEach(btn=>btn.addEventListener('click',()=>openMemoryEditor(btn.dataset.template)));
+    $('sc-memory-back').addEventListener('click',()=>{showMemoryView('home');renderMemories();});
+    $('sc-memory-cancel').addEventListener('click',()=>{resetMemoryForm();showMemoryView('home');});
+    $('sc-memory-browse').addEventListener('click',()=>{$('sc-memory-search').focus();$('sc-memory-list').scrollIntoView({behavior:'smooth',block:'nearest'});});
+    $('sc-memory-search').addEventListener('input',renderMemories);
+    $('sc-memory-save').addEventListener('click',async()=>{
+      const title=$('sc-memory-title').value.trim(),content=$('sc-memory-content').value.trim();
+      if(!title||!content){alert('标题和具体内容都要填写哦。上方有示例可以参考。');return;}
+      const existing=editingMemoryId?records().find(item=>item.id===editingMemoryId):null;
+      const record={id:editingMemoryId||`sc-${Date.now()}-${Math.random().toString(36).slice(2,7)}`,title,content,category:$('sc-memory-category').value,status:$('sc-memory-status').value,tags:$('sc-memory-tags').value.split(/[,，]/).map(x=>x.trim()).filter(Boolean),source:$('sc-memory-source').value.trim(),createdAt:existing?.createdAt||new Date().toISOString(),updatedAt:new Date().toISOString()};
+      if(existing)Object.assign(existing,record);else records().unshift(record);
+      await saveData(data);resetMemoryForm();showMemoryView('home');renderMemories();
+    });
+    $('sc-memory-export').addEventListener('click',()=>{
+      const blob=new Blob([JSON.stringify({format:'Strawberry Cloud Memory Studio',version:3,exportedAt:new Date().toISOString(),records:records(),gameRecords:gameRecords(),legacyMediaRecords:data.mediaRecords||[]},null,2)],{type:'application/json'});
+      const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Strawberry_Cloud_Memories.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    });
+    $('sc-memory-copy').addEventListener('click',async()=>{
+      const text=['# Strawberry Cloud｜新窗口接力包','',`生成时间：${new Date().toLocaleString()}`,'','以下内容来自用户手动维护的记忆库；如有冲突，以较新的已确认记录为准。','',...records().filter(item=>item.status!=='已过期').map(item=>`## ${item.title}\n分类：${item.category}｜状态：${item.status}\n标签：${(item.tags||[]).join('、')}\n${item.content}${item.source?'\n来源：'+item.source:''}`), '', '# 游戏存档', ...gameRecords().map(g=>`## ${g.name}\n平台：${g.platform||'未填写'}｜进度：${g.progress||'未填写'}｜状态：${g.status||'未填写'}\n你的角色/玩法：${g.role||'未填写'}\n同玩的人/对方角色：${g.partner||'未填写'}\n目标与备注：${g.goal||'无'}\n游戏故事：${g.story||'无'}`)].join('\n\n');
+      try{await navigator.clipboard.writeText(text);alert('接力包已复制，可以粘贴到新聊天窗口啦。');}catch{const area=document.createElement('textarea');area.value=text;memoryModal.querySelector('#sc-memory-panel').append(area);area.select();document.execCommand('copy');area.remove();alert('接力包已尝试复制。');}
+    });
+
+    // 游戏区：结构化游戏存档 + 星寂的独立游戏提案。
+    const gameRecords = () => Array.isArray(data.gameRecords) ? data.gameRecords : (data.gameRecords = []);
+    let editingGameId = null;
+    function renderGames() {
+      const list = $('sc-game-list');
+      list.innerHTML = gameRecords().length ? gameRecords().map(g => `
+        <article class="sc-game-card" data-game-id="${escapeHtml(g.id)}">
+          <h3>🎮 ${escapeHtml(g.name)}</h3>
+          <small>${escapeHtml(g.platform || '平台未填写')} · ${escapeHtml(g.status || '状态未填写')} · ${escapeHtml(g.progress || '进度未填写')}</small>
+          ${g.role ? `<p>你的角色 / 玩法：${escapeHtml(g.role)}</p>` : ''}
+          ${g.partner ? `<p>同玩的人 / 对方角色：${escapeHtml(g.partner)}</p>` : ''}
+          ${g.goal ? `<p>目标与备注：${escapeHtml(g.goal)}</p>` : ''}
+          ${g.story ? `<p>游戏故事：${escapeHtml(g.story)}</p>` : ''}
+          <div class="sc-game-actions"><button class="sc-memory-btn" data-game-edit="${escapeHtml(g.id)}">编辑存档</button><button class="sc-memory-btn" data-game-delete="${escapeHtml(g.id)}">删除</button></div>
+        </article>`).join('') : '<div class="sc-empty">这里还没有游戏存档。等你告诉我最近在玩什么，我们就把第一张卡片放进来。🍓</div>';
+      list.querySelectorAll('[data-game-edit]').forEach(b => b.addEventListener('click', () => editGame(b.dataset.gameEdit)));
+      list.querySelectorAll('[data-game-delete]').forEach(b => b.addEventListener('click', async () => {
+        const g = gameRecords().find(x => x.id === b.dataset.gameDelete); if (!g || !confirm(`确定删除「${g.name}」的游戏存档吗？`)) return;
+        data.gameRecords = gameRecords().filter(x => x.id !== g.id); await saveData(data); renderGames();
+      }));
+    }
+    function clearGameForm() { editingGameId=null; ['name','platform','progress','status','role','partner','goal','story'].forEach(k => $('sc-game-'+k).value=''); }
+    function openGameForm(g=null) {
+      editingGameId=g?.id || null;
+      ['name','platform','progress','status','role','partner','goal','story'].forEach(k => $('sc-game-'+k).value=g?.[k] || '');
+      $('sc-game-form').style.display='grid'; $('sc-game-name').focus();
+    }
+    function editGame(id) { const g=gameRecords().find(x=>x.id===id); if(g) openGameForm(g); }
+    $('sc-game-add').addEventListener('click',()=>openGameForm());
+    $('sc-game-cancel').addEventListener('click',()=>{clearGameForm();$('sc-game-form').style.display='none';});
+    $('sc-game-save').addEventListener('click',async()=>{
+      const name=$('sc-game-name').value.trim(); if(!name){alert('先给这款游戏写个名字吧。');return;}
+      const old=gameRecords().find(x=>x.id===editingGameId);
+      const g={id:editingGameId||`game-${Date.now()}-${Math.random().toString(36).slice(2,7)}`,name,platform:$('sc-game-platform').value.trim(),progress:$('sc-game-progress').value.trim(),status:$('sc-game-status').value.trim(),role:$('sc-game-role').value.trim(),partner:$('sc-game-partner').value.trim(),goal:$('sc-game-goal').value.trim(),story:$('sc-game-story').value.trim(),createdAt:old?.createdAt||new Date().toISOString(),updatedAt:new Date().toISOString()};
+      if(old) Object.assign(old,g); else gameRecords().unshift(g);
+      await saveData(data); clearGameForm(); $('sc-game-form').style.display='none'; renderGames();
+    });
+    memoryModal.querySelectorAll('[data-game-prompt]').forEach(b=>b.addEventListener('click',()=>{memoryModal.classList.remove('sc-visible');insertPrompt(b.dataset.gamePrompt);}));
+
+    // ===== 手机端：给每条消息打标记（不依赖混淆类名）=====
+    function findUserBubble(root) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode: n => (n.nodeValue.trim() && n.parentElement && !n.parentElement.closest('button,svg,script,style'))
+          ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
+      });
+      const textNode = walker.nextNode();
+      if (!textNode) return null;
+      const first = textNode.parentElement;
+      let node = first;
+      while (node && node !== root) {
+        const bg = getComputedStyle(node).backgroundColor;
+        if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') return node;
+        node = node.parentElement;
+      }
+      return first;
+    }
+    function guessRole(el) {
+      const nodes = [el, ...[...el.querySelectorAll('*')].slice(0, 40)];
+      for (const n of nodes) {
+        for (const a of n.attributes) {
+          const name = a.name.toLowerCase(), val = String(a.value).toLowerCase();
+          if (name === 'class' || name === 'style') continue;
+          if (val === 'user' || val === 'human') return 'user';
+          if (val === 'assistant' || val === 'model' || val === 'bot') return 'assistant';
+          if (/(role|author|sender|turn|speaker)/.test(name)) {
+            if (/user|human/.test(val)) return 'user';
+            if (/assistant|model|bot|chatgpt/.test(val)) return 'assistant';
+          }
+          if (/user-message|usermessage/.test(name + val)) return 'user';
+          if (/assistant-message|assistantmessage/.test(name + val)) return 'assistant';
+        }
+      }
+      return null;
+    }
+    function tagMessages() {
+      if (!isMobile()) return;
+      document.querySelectorAll('[data-turn]:not([data-sc-role]), [data-message-author-role]:not([data-sc-role])').forEach(el => {
+        if (el.parentElement && el.parentElement.closest('[data-sc-role]')) return;
+        const role = el.getAttribute('data-turn') || el.getAttribute('data-message-author-role');
+        if (role === 'user' || role === 'assistant') el.setAttribute('data-sc-role', role);
+      });
+      // 新版手机界面：消息列表是 ol[data-conversation-transcript]，逐条从属性里猜是谁说的
+      document.querySelectorAll('[data-conversation-transcript] > *:not([data-sc-role])').forEach(el => {
+        const role = guessRole(el);
+        if (role) el.setAttribute('data-sc-role', role);
+      });
+      document.querySelectorAll('[data-sc-role="assistant"]').forEach(root => {
+        root.querySelectorAll('p:not(.sc-bot-p)').forEach(p => {
+          if (p.closest('pre, blockquote, li, table, button, nav, form')) return;
+          p.classList.add('sc-bot-p');
+        });
+      });
+      document.querySelectorAll('[data-sc-role="user"]').forEach(root => {
+        if (root.querySelector('.sc-user-bubble')) return;
+        const bubble = findUserBubble(root);
+        if (bubble) bubble.classList.add('sc-user-bubble');
+      });
+    }
+    let tagTimer = 0;
+    const scheduleTag = () => {
+      if (tagTimer) return;
+      tagTimer = setTimeout(() => { tagTimer = 0; try { tagMessages(); } catch (e) { console.warn('[Strawberry Cloud] tag failed', e); } }, 250);
+    };
+    if (isMobile()) {
+      new MutationObserver(scheduleTag).observe(document.body, { childList: true, subtree: true });
+      window.addEventListener('resize', scheduleTag, { passive: true });
+      scheduleTag();
+    }
+
+    // 诊断：把消息区的 DOM 轮廓复制出来，方便排查
+    function domOutline() {
+      const head = [`UA: ${navigator.userAgent}`, `innerWidth: ${window.innerWidth}, mobileMode: ${isMobile()}`,
+        `data-sc-role: ${document.querySelectorAll('[data-sc-role]').length}, sc-bot-p: ${document.querySelectorAll('.sc-bot-p').length}, sc-user-bubble: ${document.querySelectorAll('.sc-user-bubble').length}`];
+      const tr = document.querySelector('[data-conversation-transcript]');
+      head.push(`transcript: ${tr ? tr.tagName + ' children=' + tr.children.length + ' hasShadow=' + Boolean(tr.shadowRoot) : 'none'}`);
+      let shadows = 0;
+      document.querySelectorAll('*').forEach(e => { if (e.shadowRoot) shadows++; });
+      head.push(`shadowRoots: ${shadows}, iframes: ${document.querySelectorAll('iframe').length}, li: ${document.querySelectorAll('li').length}, p: ${document.querySelectorAll('p').length}`);
+      head.push('');
+      const skip = 'script,style,button,svg,textarea,nav,header,#sc-profile,#sc-modal,#sc-memory-modal,#sc-space,[data-privacy-notice]';
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+        acceptNode: n => (n.nodeValue.trim().length >= 2 && n.parentElement && !n.parentElement.closest(skip))
+          ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
+      });
+      const nodes = [];
+      let n; while ((n = walker.nextNode())) nodes.push(n);
+      const picks = nodes.slice(-4);
+      head.push(`文字节点总数: ${nodes.length}（下面是最后 ${picks.length} 段文字，从外到内的层级）`);
+      const desc = el => {
+        const cls = [...el.classList].slice(0, 3).join('.');
+        const attrs = [...el.attributes].filter(a => a.name !== 'class' && a.name !== 'style' && a.name !== 'data-sc-role').slice(0, 4).map(a => `${a.name}="${String(a.value).slice(0, 20)}"`).join(' ');
+        const idx = el.parentElement ? [...el.parentElement.children].indexOf(el) + 1 + '/' + el.parentElement.children.length : '-';
+        return `<${el.tagName.toLowerCase()}${cls ? ' .' + cls : ''}${attrs ? ' ' + attrs : ''}> #${idx}`;
+      };
+      picks.forEach((tn, i) => {
+        head.push(`--- 文字 ${i + 1}: "${tn.nodeValue.trim().slice(0, 16)}" ---`);
+        const chain = [];
+        let el = tn.parentElement;
+        while (el && el !== document.body && chain.length < 16) { chain.unshift(el); el = el.parentElement; }
+        chain.forEach((c, d) => head.push('  '.repeat(d) + desc(c)));
+      });
+      return head.join('\n').slice(0, 9000);
+    }
+    $('sc-diagnose').addEventListener('click', async () => {
+      const text = domOutline();
+      try { await navigator.clipboard.writeText(text); alert('已复制页面结构，直接粘贴发给我就行。'); }
+      catch {
+        const area = document.createElement('textarea');
+        area.value = text; area.style.cssText = 'width:100%;height:160px;margin-top:8px;font-size:11px';
+        $('sc-panel').append(area); area.focus(); area.select();
+        alert('没法自动复制。请在下方文本框里全选、复制。');
+      }
+    });
+
+    renderGames();
+
+    render();
+    console.log('[Strawberry Cloud] v2.16.0 · Firefox Android build loaded 🍓');
+  }
+
+  init().catch(error => {
+    console.error('[Strawberry Cloud] initialization failed:', error);
+  });
+})();
